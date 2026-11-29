@@ -41,7 +41,7 @@ from tqdm import tqdm
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.preprocessing.pianocore import FETCH_COLS, HF_REPO, hf_fs, open_shard, work_key  # noqa: E402
 
-KEEP_META = ["id", "work_key", "composer", "composition", "movement", "score_id", "score_xml_path",
+KEEP_META = ["id", "performance_id", "work_key", "composer", "composition", "movement", "score_id", "score_xml_path",
              "bd_split", "asap_folders", "performance_dataset", "capture_model", "performer",
              "performance_duration", "refined_recall"]
 
