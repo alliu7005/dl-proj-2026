@@ -1094,6 +1094,28 @@ git pull && bash pace/v2_rhythm.sh
 
 `outputs/rhythm/report.md` after `rpfinal`.
 
+## 4ah. Sixteenth round, part A: a time-signature prior (any time after round 15's meters; 5 jobs)
+
+Two of round 15's three pretrained meter seeds (`meter_v4_gq_pmhs_ptr_s1`, `_s2`) lose 10-21 points
+of time-signature accuracy on ASAP, PM2S's beats. The tolerant accuracy drops too, so this is more
+than bars halved or doubled: they read 4/4 as 12/8, which is not among `meter_v4_gq_pmhs`'s most
+common errors. Their downbeats hold. `pace/v2_round16.sh` adds a prior from the written scores' meters
+to the decoder (`src/meter.py ts_logprior`, `DecodeConfig.ts_prior_weight`). It is the share of the
+training scores' beats in each time signature (ASAP, PERiScoPe and Gangqinpu averaged), added at
+every beat. Its weight is tuned on validation on top of each meter's own tuned decoder
+(`eval_meter.py --ts-prior`). Each of the six round 15 meters gets a copy, `<meter>_tsp` (the same
+checkpoint, `pace/v2_jobs.sh tsprior`), tested on PM2S's beats. No training, and no new systems, so
+it can run while round 15's scoring does.
+
+```bash
+git pull && bash pace/v2_round16.sh
+```
+
+`outputs/round16/report.md` after `r6final` lists each meter against its `_tsp` copy, the bars each
+reads wrong, and the performances written in 6/4 (6/4 read as 6/8 is every meter's costliest error).
+Part B, the prior in the candidate's systems or a seq2seq-led round, is commented out at the end of
+the script until round 15's report decides which.
+
 ## 4v. Eleventh round: meter ensembles (any time after 4q)
 
 The grid is v2's bottleneck: the labeller's window onset F1 is 0.78-0.86 on the true grid and

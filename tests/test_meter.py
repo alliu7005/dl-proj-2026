@@ -75,7 +75,8 @@ def reference_decode(lb, ls, lt, cfg, ts_idx):
     steps = [int(s * GRID) for s in Q_STEPS]
 
     def emit(j, c, p):
-        return cfg.bar_weight * (lb[j, 1] if p == 0 else lb[j, 0]) + cfg.ts_weight * lt[j, c]
+        pri = cfg.ts_prior_weight * cfg.ts_prior[c] if cfg.ts_prior_weight > 0 and cfg.ts_prior else 0.0
+        return cfg.bar_weight * (lb[j, 1] if p == 0 else lb[j, 0]) + cfg.ts_weight * lt[j, c] + pri
     score = {s: emit(0, *s) for s in states}
     back = []
     for j in range(1, len(lb)):
@@ -158,8 +159,10 @@ def test_decode_matches_reference():
         k = int(rng.integers(4, 14))
         lb, ls = lsm(rng.normal(size=(k, 2)) * 2), lsm(rng.normal(size=(k, len(Q_STEPS))) * 2)
         lt = lsm(rng.normal(size=(k, len(TS_CLASSES))))
-        cfg = DecodeConfig() if trial % 2 == 0 else DecodeConfig(ts_change=math.log(0.2), mid_step_bar=math.log(0.5),
-                                                                 ts_weight=0.5, bar_weight=2.0)
+        pri = tuple(lsm(rng.normal(size=(1, len(TS_CLASSES))))[0])
+        cfg = (DecodeConfig() if trial % 3 == 0 else
+               DecodeConfig(ts_change=math.log(0.2), mid_step_bar=math.log(0.5), ts_weight=0.5, bar_weight=2.0,
+                            ts_prior_weight=0.0 if trial % 3 == 1 else 1.5, ts_prior=pri))
         assert decode(lb, ls, lt, cfg, ts_idx) == reference_decode(lb, ls, lt, cfg, ts_idx), trial
     # bar_weight: bar cues every 3 beats against a time-signature head sure of 4/4: a weak bar head
     # keeps 4/4, a strong one makes the bars 3/4
@@ -384,6 +387,47 @@ def test_tempo_prior():
     near_120 = grid_from_logp(t, lp, DecodeConfig(tempo_weight=2.0))
     near_60 = grid_from_logp(t, lp, DecodeConfig(tempo_weight=2.0, tempo_mu=math.log(60.0)))
     assert np.allclose(np.diff(near_120["q"]), 1.0) and np.allclose(np.diff(near_60["q"]), 0.5)
+
+
+def test_ts_prior():
+    """The time-signature prior: off by default and with an empty prior; ts_logprior averages the
+    sources' shares (a large source does not outweigh a small one), beats outside the classes left
+    out; on, it turns a time-signature head torn between 4/4 and 12/8 towards the written scores'
+    more common one; decode.json round trip; the tuning keeps it off on a tie."""
+    from scripts.eval_meter import TS_PRIOR_SEARCH, tune_ts_prior
+    from src.meter import ts_logprior
+    i44, i128 = TS_CLASSES.index("4/4"), TS_CLASSES.index("12/8")
+    perf = lambda c, n: {"gt": {"ts": np.full(n, c)}}  # noqa: E731
+    pri = ts_logprior([[perf(i44, 900), perf(-1, 50)], [perf(i128, 100)]], alpha=0.0)
+    p = np.exp(pri)
+    assert len(pri) == len(TS_CLASSES) and abs(p.sum() - 1) < 1e-9 and abs(p[i44] - 0.5) < 1e-9 and abs(p[i128] - 0.5) < 1e-9
+    assert ts_logprior([[], [perf(-1, 5)]]) == ()
+    smooth = np.exp(ts_logprior([[perf(i44, 10)]]))
+    assert (smooth > 0).all() and smooth.argmax() == i44
+    assert DecodeConfig().ts_prior_weight == 0.0 and DecodeConfig().ts_prior == ()
+    rt = DecodeConfig.from_dict(json.loads(json.dumps(DecodeConfig(ts_prior_weight=2, ts_prior=pri).to_dict())))
+    assert rt == DecodeConfig(ts_prior_weight=2.0, ts_prior=pri) and isinstance(rt.ts_prior, tuple)
+    # a 4/4 piece's beats, the time-signature head slightly preferring 12/8 throughout, bar cues neutral
+    gt = annotation_grid(ann(bars=6))
+    tg = targets(gt["t"], gt)
+    k = len(gt["t"])
+    ls = onehot(tg["step"], len(Q_STEPS))
+    lb = np.log(np.full((k, 2), 0.5))
+    lt = np.full((k, len(TS_CLASSES)), math.log(1e-4))
+    lt[:, i128], lt[:, i44] = math.log(0.52), math.log(0.48)
+    lp = {"bar": lb, "step": ls, "ts": lt}
+    favour44 = ts_logprior([[perf(i44, 900), perf(i128, 100)]])   # the written scores: 4/4 nine times as common
+    assert set(grid_from_logp(gt["t"], lp, DecodeConfig())["bars"]) == {"12/8"}
+    assert set(grid_from_logp(gt["t"], lp, DecodeConfig(ts_prior=favour44))["bars"]) == {"12/8"}    # weight 0: off
+    assert set(grid_from_logp(gt["t"], lp, DecodeConfig(ts_prior_weight=1.0, ts_prior=favour44))["bars"]) == {"4/4"}
+    # tuning: on validation where the prior changes nothing, it stays off
+    perfs = [{"gt": gt}]
+    flat = {"bar": lb, "step": ls, "ts": onehot(tg["ts"], len(TS_CLASSES))}
+    cfg, info = tune_ts_prior([("asap", perfs, [flat], [(gt["t"], gt["down"])])], DecodeConfig(), favour44)
+    assert cfg.ts_prior_weight == 0.0 and cfg.ts_prior == favour44 and set(info["ts_prior_by_weight"]) == {str(w) for w in TS_PRIOR_SEARCH}
+    # where it fixes the meter, it is turned on
+    cfg, info = tune_ts_prior([("asap", perfs, [lp], [(gt["t"], gt["down"])])], DecodeConfig(), favour44)
+    assert cfg.ts_prior_weight > 0 and info["ts_prior_tuned"]["asap"]["ts_acc"] > info["ts_prior_off"]["asap"]["ts_acc"]
 
 
 def test_level_choice():
