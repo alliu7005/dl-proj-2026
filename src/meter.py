@@ -482,13 +482,45 @@ class DecodeConfig:
     # split into 2/4 pairs) when the longer (shorter) reading holds at least that share of the piece's
     # duple time. 0 (the default): the grid as decoded.
     one_meter: float = 0.0
+    # a prior on the time signature (ts_logprior): ts_prior holds the log share of the written scores'
+    # beats in each of TS_CLASSES (the training sources' mean), added at every beat with
+    # ts_prior_weight, as the time-signature head is. The head's own belief can drift from the music
+    # the system is for (Aria-MIDI pretraining: 4/4 read as 12/8 on ASAP); this pulls it back towards
+    # the written scores' meters. 0 / () (the default): off; scripts/eval_meter.py --ts-prior sets it.
+    ts_prior_weight: float = 0.0
+    ts_prior: tuple = ()
 
     def to_dict(self):
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict | None):
-        return cls(**{k: float(v) for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+        out = {}
+        for k, v in (d or {}).items():
+            if k == "ts_prior":
+                out[k] = tuple(float(x) for x in v)
+            elif k in cls.__dataclass_fields__:
+                out[k] = float(v)
+        return cls(**out)
+
+
+def ts_logprior(sources: list, alpha: float = 1.0) -> tuple:
+    """The written scores' time signatures as log-probabilities over TS_CLASSES: in each source (a
+    list of performances with ``gt``), the share of its annotated beats in each class (beats outside
+    the classes left out, ``alpha`` added to every count), averaged over the sources that have any,
+    so a large source does not outweigh the others (the decoder is tuned on each source alike)."""
+    shares = []
+    for perfs in sources:
+        counts = np.zeros(len(TS_CLASSES))
+        for p in perfs:
+            ts = np.asarray(p["gt"]["ts"])
+            counts += np.bincount(ts[ts >= 0], minlength=len(TS_CLASSES))[:len(TS_CLASSES)]
+        if counts.sum() > 0:
+            shares.append((counts + alpha) / (counts + alpha).sum())
+    if not shares:
+        return ()
+    with np.errstate(divide="ignore"):   # alpha 0: a class no score has is -inf
+        return tuple(float(x) for x in np.log(np.mean(shares, axis=0)))
 
 
 def _states(ts_idx: tuple[int, ...]):
@@ -552,9 +584,13 @@ def decode(logp_bar: np.ndarray, logp_step: np.ndarray, logp_ts: np.ndarray, cfg
         st_p = np.array([p for _, p in states])
         st_e = np.minimum(st_p // (GRID // 2), N_BAR_POS - 1)
         off_e = np.where(st_p % (GRID // 2) == 0, 0.0, -1.0)
+    # the time-signature prior (DecodeConfig.ts_prior), the same at every beat
+    prior = (cfg.ts_prior_weight * np.asarray(cfg.ts_prior, np.float64)[st_c]
+             if cfg.ts_prior_weight > 0 and len(cfg.ts_prior) == len(TS_CLASSES) else 0.0)
 
     def emit(j):
-        e = cfg.bar_weight * np.where(at0, logp_bar[j, 1], logp_bar[j, 0]) + cfg.ts_weight * logp_ts[j, st_c]
+        e = (cfg.bar_weight * np.where(at0, logp_bar[j, 1], logp_bar[j, 0]) + cfg.ts_weight * logp_ts[j, st_c]
+             + prior)
         if logp_pos is not None:
             e = e + cfg.pos_weight * (logp_pos[j, st_e] + off_e)
         return e

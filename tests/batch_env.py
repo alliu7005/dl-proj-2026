@@ -28,6 +28,8 @@ BATCH_VARS = (
     "NL", "BASE_NL", "LONG", "N_PIECES", "SYS_ARGS", "EVAL_CONDITIONS",
     # pace/v2_jobs.sh: publish finished runs to Hugging Face (scripts/publish_model.py)
     "PUBLISH",
+    # pace/v2_jobs.sh tsprior: the tracker noise the time-signature prior is tuned with
+    "TSP_NOISE",
     # the tests' own stand-ins
     "SUBMITS", "CALLS", "DONE",
 )

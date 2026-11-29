@@ -67,6 +67,12 @@
 #                          (src/meter.py consistent_meter: 2/2 = 4/4 as the piece's more common one,
 #                          2/4 paired into 4/4 or split when that reading holds <share> of the
 #                          piece's duple time), evaluated (+ gangqinpu_real)
+#   tsprior <meter>...     <meter>_tsp: the same checkpoint (or ensemble) and tuned decoder with the
+#                          time-signature prior (src/meter.py ts_logprior: the training scores'
+#                          meters) weighed in, its weight tuned on validation (eval_meter.py
+#                          --ts-prior) with the tracker noise <meter> was tuned with (TSP_NOISE
+#                          overrides: an ensemble's), evaluated; a PM2S_RUNS meter also with PM2S's
+#                          beats (PM2S_WEIGHTS / PM2S_TAG as for its own evaluation)
 #   ensemble <name> <none|tta> <member>...
 #                          <name>: the finished meter models read together, their probabilities
 #                          averaged before the decoder (scripts/make_ensemble.py; tta: each also on
@@ -247,7 +253,7 @@ v2_flags() {  # the options after a v2 spec's colon -> system_scores.py flags
   echo "$out"
 }
 
-task=${1:?task: meters, labellers, grids, evals, systems, seq2seq, ablation, tempo, levelexp, refine, gqbase, trackers, beatdecode, localtempo, ensemble, onemeter}
+task=${1:?task: meters, labellers, grids, evals, systems, seq2seq, ablation, tempo, levelexp, refine, gqbase, trackers, beatdecode, localtempo, ensemble, onemeter, tsprior}
 shift
 case "$task" in
   meters)
@@ -310,6 +316,25 @@ case "$task" in
     for f in config.json status.json decode.json; do cp "outputs/runs/$m/$f" "outputs/runs/$lt/$f"; done
     python scripts/eval_meter.py --run "$lt" --local-tempo || exit 1
     exit 0 ;;
+  tsprior)   # <meter>...: a copy <meter>_tsp (the same checkpoint) with the time-signature prior tuned, evaluated
+    ok=0
+    for m in "$@"; do
+      tp="${m}_tsp"
+      if [ ! -f "outputs/runs/$m/decode.json" ] || [ ! -f "outputs/runs/$m/eval_meter.json" ]; then
+        echo "$m: not tuned or not evaluated, skipped"; ok=1; continue
+      fi
+      mkdir -p "outputs/runs/$tp"
+      if [ -f "outputs/runs/$m/best.pt" ]; then ln -sf "../$m/best.pt" "outputs/runs/$tp/best.pt"; fi
+      for f in config.json status.json decode.json ensemble.json; do
+        if [ -f "outputs/runs/$m/$f" ]; then cp "outputs/runs/$m/$f" "outputs/runs/$tp/$f"; fi
+      done
+      noise=${TSP_NOISE:-$(meter_eval_flags "$m" | sed -n 's/.*--tune-noise \([^ ]*\).*/\1/p')}
+      python scripts/eval_meter.py --run "$tp" --ts-prior ${noise:+--tune-noise "$noise"} || { ok=1; continue; }
+      if in_list "$m" "$PM2S_RUNS"; then
+        python scripts/eval_meter.py --run "$tp" --tracker pm2s || ok=1
+      fi
+    done
+    exit $ok ;;
   onemeter)   # <meter> <share> <new>: <new> = <meter>'s checkpoint and decoder with one meter per piece (consistent_meter), evaluated
     m=${1:?onemeter <meter> <share> <new>}; sh=${2:?onemeter <meter> <share> <new>}; om=${3:?onemeter <meter> <share> <new>}
     if ! done_run "$m" || [ ! -f "outputs/runs/$m/decode.json" ]; then echo "$m: not finished or not tuned"; exit 1; fi
