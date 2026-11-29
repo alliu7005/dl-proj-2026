@@ -5,8 +5,11 @@ classical recordings, scripts/export_beat_this.py).
     python scripts/fetch_pianocore_audio.py --dir data/raw/pianocore/atepp
         -> <dir>/audio/<performance id>.mp3, <dir>/audio/fetch_report.json
 
-Links: ATEPP's metadata (ATEPP-metadata-1.2.csv, its youtube_links column; fetched once from the
-ATEPP repository), GiantMIDI-Piano's file names (the YouTube video id). Downloaded with yt-dlp
+Links: from each row's ``performance_id`` (the source's own id: ``ATEPP_10603``, ``GiantMIDI_<video id>``;
+a row's ``id`` is PianoCoRe's own, ``PianoCoRe_004193``, and names the files), taken from the selection
+or, when it lacks the column, from PianoCoRe's metadata.parquet; then ATEPP's metadata
+(ATEPP-metadata-1.2.csv, its youtube_links column; fetched once from the ATEPP repository) or
+GiantMIDI-Piano's id (the YouTube video id). Downloaded with yt-dlp
 (pip install yt-dlp; ffmpeg converts to mp3), one at a time with --sleep seconds between, so the
 site is not hammered; run again, it fetches only what is missing (and retries failures with
 --retry-failed). Videos taken down are recorded as unavailable. Some networks get YouTube's "not a
@@ -81,14 +84,23 @@ def main(argv=None, download=None, opener=urllib.request.urlopen):
     ap.add_argument("--limit", type=int, default=0, help="at most this many downloads this run (0: all)")
     ap.add_argument("--retry-failed", action="store_true")
     ap.add_argument("--cookies", default=None)
+    ap.add_argument("--meta", default="data/raw/pianocore/metadata.parquet",
+                    help="PianoCoRe's metadata: each row's performance_id, if the selection lacks it")
     args = ap.parse_args(argv)
     d = Path(args.dir)
-    sel = pd.read_parquet(d / "selection.parquet", columns=["id"])
+    sel = pd.read_parquet(d / "selection.parquet")
+    if "performance_id" not in sel and Path(args.meta).exists():   # selections made before it was kept
+        meta = pd.read_parquet(args.meta, columns=["id", "performance_id"])
+        sel = sel[["id"]].merge(meta.drop_duplicates("id"), on="id", how="left")
+    elif "performance_id" not in sel:
+        print(f"no performance_id and no {args.meta}: links looked up by id", flush=True)
+        sel = sel.assign(performance_id=sel["id"])
+    perf_of = dict(zip(sel["id"].astype(str), sel["performance_id"].fillna("").astype(str)))
     audio = d / "audio"
     audio.mkdir(parents=True, exist_ok=True)
     rep_f = audio / "fetch_report.json"
     report = json.loads(rep_f.read_text()) if rep_f.exists() else {}
-    need_atepp = any(str(i).startswith("ATEPP_") for i in sel["id"])
+    need_atepp = any(v.startswith("ATEPP_") for v in perf_of.values())
     atepp = atepp_links(Path(args.atepp_meta), opener) if need_atepp else {}
     download = download or (lambda url, stem: ytdlp_download(url, stem, args.cookies))
     done = 0
@@ -98,7 +110,7 @@ def main(argv=None, download=None, opener=urllib.request.urlopen):
             continue
         if report.get(pid) == "unavailable" or (report.get(pid, "").startswith("error") and not args.retry_failed):
             continue
-        url = link_of(pid, atepp)
+        url = link_of(perf_of.get(pid) or pid, atepp)   # the source's id carries the link; files keep ``id``
         if url is None:
             report[pid] = "no link"
             continue

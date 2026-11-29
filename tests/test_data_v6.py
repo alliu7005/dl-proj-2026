@@ -81,6 +81,30 @@ def test_links():
         calls.clear()
         main(["--dir", str(d), "--atepp-meta", str(t / "meta.csv"), "--sleep", "0"], download=download)
         assert calls == []                                       # done or unavailable: nothing again
+        # PianoCoRe's real rows: ``id`` is its own (PianoCoRe_...), the source's id is performance_id;
+        # a selection without that column takes it from metadata.parquet. Files are named by ``id``.
+        # A run that found "no link" before (the old lookup by ``id``) tries them again.
+        e = t / "real"
+        e.mkdir()
+        ids = ["PianoCoRe_004193", "PianoCoRe_000010", "PianoCoRe_000099"]
+        pd.DataFrame({"id": ids}).to_parquet(e / "selection.parquet")
+        pd.DataFrame({"id": ids + ["PianoCoRe_1"], "performance_id": ["ATEPP_00007", "GiantMIDI_ZLksWOw5_54", None, "x"]}
+                     ).to_parquet(t / "metadata.parquet")
+        (e / "audio").mkdir()
+        (e / "audio" / "fetch_report.json").write_text(json.dumps({i: "no link" for i in ids}))
+        calls.clear()
+        rep = main(["--dir", str(e), "--atepp-meta", str(t / "meta.csv"), "--meta", str(t / "metadata.parquet"),
+                    "--sleep", "0"], download=download)
+        assert rep == {"PianoCoRe_004193": "ok", "PianoCoRe_000010": "ok", "PianoCoRe_000099": "no link"}
+        assert calls == ["https://www.youtube.com/watch?v=2pNrdpv2n0Q", "https://www.youtube.com/watch?v=ZLksWOw5_54"]
+        assert (e / "audio" / "PianoCoRe_004193.mp3").exists() and (e / "audio" / "PianoCoRe_000010.mp3").exists()
+        # a selection that keeps performance_id (fetch_pianocore.py now does) needs no metadata
+        f = t / "kept"
+        f.mkdir()
+        pd.DataFrame({"id": ["PianoCoRe_7"], "performance_id": ["GiantMIDI_9rDGc69FQcY"]}).to_parquet(f / "selection.parquet")
+        rep = main(["--dir", str(f), "--atepp-meta", str(t / "meta.csv"), "--meta", str(t / "missing.parquet"),
+                    "--sleep", "0"], download=download)
+        assert rep == {"PianoCoRe_7": "unavailable"}
 
 
 def test_retranscribe_two_step_alignment():
