@@ -53,6 +53,15 @@ performance gets one of them. Check each license allows making training data.
 This!'s data (`EXCLUDE="asap,harmonix"` in steps 3b-5 makes it ~63 GB), ~25 GB our Beat This! data,
 plus the old `data/processed` kept as `data/processed_pre_v6`.
 
+**The scratch quota is 300 GB, and all of that does not fit in it** (2026-11-29: `drebuild` failed with
+`Disk quota exceeded`). Beat This!'s data is only for the base model: once
+`outputs/beat_this/bt_noasap/final.ckpt` exists, delete its spectrograms (~125 GB; the fine-tunes read
+`data/beat_this_ft` alone, and `scripts/fetch_beat_this_data.py` fetches them again if ever needed):
+
+```bash
+ls outputs/beat_this/bt_noasap/final.ckpt && rm -rf data/beat_this_orig/audio && pace-quota | grep Scratch
+```
+
 ---
 
 ## Step 1: fetch the new data (7 jobs, about a day: the YouTube downloads are slow on purpose), and the base Beat This! (3 jobs)
@@ -121,7 +130,8 @@ cd ~/scratch/dl-proj-2026 && git pull && ids() { squeue -h -u "$USER" -n "$1" -o
 ```
 
 Step 3a waits for `dtrack`, 3b for `drebuild`, step 4 for 3b's export, step 5 for the fine-tunes and
-3a's `nl_v6`. A failed `drebuild` / `dtrack` / export cancels what waits on it. Then check each step's
+3a's `nl_v6`. A failed `drebuild` / `dtrack` / export cancels everything that waits on it, the jobs
+that only wait for others to end included (each also needs its stage's first job to succeed). Then check each step's
 "done when" below as its jobs finish.
 
 ---

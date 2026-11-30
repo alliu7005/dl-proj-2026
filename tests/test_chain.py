@@ -80,9 +80,15 @@ def test_data_train_after():
     for j in ("mnl", "mnll", "mmeter", "mmeterl", "mpmtrack"):
         assert dep(jobs[j][1]) == f"afterok:{i['mtests']}", j
     assert dep(jobs["mpm"][1]) == f"afterok:{i['mpmtrack']}"
-    assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']}"
-    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:{i['mresume']}"
-    assert dep(jobs["mfinal"][1]) == f"afterany:{i['meval']}:{i['mpmeval']}"
+    # the jobs waiting for others to end also need the tests to pass, and are cancelled if they fail
+    g = f",afterok:{i['mtests']}"
+    assert dep(jobs["mresume"][1]) == f"afterany:{i['mnl']}:{i['mnll']}:{i['mmeter']}:{i['mmeterl']}{g}"
+    assert dep(jobs["meval"][1]) == f"afterany:{i['mresume']}{g}"
+    assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']}{g}"
+    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:{i['mresume']}{g}"
+    assert dep(jobs["mfinal"][1]) == f"afterany:{i['meval']}:{i['mpmeval']}{g}"
+    for j in jobs:
+        assert "--kill-on-invalid-dep=yes" in jobs[j][1], j
     assert sum("9001" in c for _, c in jobs.values()) == 1
     for j in ("mpmtrack", "mpm", "mpmres", "mpmeval"):
         c = jobs[j][1]
@@ -106,7 +112,7 @@ def test_data_train_without_pm2s_or_after():
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PM2S arm left out" in r.stdout
     assert "mpm" not in jobs and len(jobs) == 8
-    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['meval'][0]}"
+    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['meval'][0]},afterok:{jobs['mtests'][0]}"
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES[:2], {"STAGE": "train", "AFTER": "afterok:9001"})
     assert "PM2S arm left out" in r.stdout and "mpm" not in jobs
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "train"})
@@ -130,7 +136,8 @@ def test_data_pm2s_joins_queue():
     i = {k: v[0] for k, v in jobs.items()}
     assert dep(jobs["mpmtrack"][1]) == "afterok:7418933" and "--kill-on-invalid-dep=yes" in jobs["mpmtrack"][1]
     assert dep(jobs["mpm"][1]) == f"afterok:{i['mpmtrack']}"
-    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:7418938"
+    assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']},afterok:7418933"
+    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:7418938,afterok:7418933"
     for j in jobs:
         assert "outputs/runs/pm2s_hos/best.pt" in jobs[j][1] and "PM2S_TAG=hos" in jobs[j][1], j
     assert f"update JobId=7418940 Dependency=afterany:7418939,afterany:{i['mpmeval']}" in calls, calls
@@ -184,7 +191,8 @@ def test_btft_after():
     assert list(jobs) == ["ftfull", "ft01", "ft23", "ftres", "ftmfull", "ftm01", "ftm23", "ftmres"], list(jobs)
     for j in ("ftfull", "ft01", "ft23", "ftmfull", "ftm01", "ftm23"):
         assert dep(jobs[j][1]) == "afterok:9003" and "--kill-on-invalid-dep=yes" in jobs[j][1], j
-    assert dep(jobs["ftres"][1]) == "afterany:" + ":".join(jobs[j][0] for j in ("ftfull", "ft01", "ft23"))
+    assert dep(jobs["ftres"][1]) == "afterany:" + ":".join(jobs[j][0] for j in ("ftfull", "ft01", "ft23")) + ",afterok:9003"
+    assert "--kill-on-invalid-dep=yes" in jobs["ftres"][1] and "--kill-on-invalid-dep=yes" in jobs["ftmres"][1]
     assert "--multitask" in jobs["ftmfull"][1] and "--multitask" not in jobs["ftfull"][1]
     r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "use", "AFTER": "afterany:1:2:3"})
     assert r.returncode == 0, r.stdout + r.stderr
@@ -192,6 +200,15 @@ def test_btft_after():
     assert "--kill-on-invalid-dep" not in jobs["btprep"][1]
     assert all(dep(c) != "afterany:1:2:3" for name, (_, c) in jobs.items() if name != "btprep")
     assert dep(jobs["bttrack0"][1]) == f"afterok:{jobs['btprep'][0]}"
+    for j in ("btmeter", "btmeter2", "bteval", "btfinal"):   # cancelled if btprep fails
+        d = dep(jobs[j][1])
+        assert d.startswith("afterany:") and d.endswith(f",afterok:{jobs['btprep'][0]}"), (j, d)
+        assert "--kill-on-invalid-dep=yes" in jobs[j][1], j
+    # without AFTER the resume jobs wait for their fine-tunes alone
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES + ["data/processed_pre_v6/x", "data/beat_this_ft/pieces.json"],
+                  {"STAGE": "finetune"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "afterok" not in dep(jobs["ftres"][1]) and dep(jobs["ftfull"][1]) is None
     # without AFTER: each stage still refuses to start before the one it needs
     r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "train"})
     assert r.returncode == 1 and "not built yet" in r.stdout and not jobs

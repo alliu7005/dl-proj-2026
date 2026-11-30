@@ -1856,6 +1856,12 @@ test's failure and `set -e` stopped the script; fixed.
 PM2S arm; `STAGE=pm2s` of pace/v2_data.sh adds the arm alone once they are copied in, behind the stage 3
 jobs still queued, with the pending `mfinal` made to wait for it (one `paired.md` with both trackers).
 
+The first chained run (2026-11-29) stopped at `drebuild`: the 300 GB scratch quota was full (Beat This!'s
+own data alone 127 GB). Slurm cancelled the jobs that needed it to succeed, but the ones waiting only
+for others to end (`mresume`, `ftres`, ...) would have run on the half-built data. Now each of those
+also needs its stage's first job to succeed (`mtests`; the export; `btprep`), so one failure cancels
+the rest of the chain. Beat This!'s spectrograms were deleted once the base model was done.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A
