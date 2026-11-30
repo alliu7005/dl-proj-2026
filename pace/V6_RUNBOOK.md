@@ -3,7 +3,7 @@
 Exactly what to run on PACE, in order. Each step: the command, how long it takes, and how to know it
 is done before starting the next. The steps build on each other (the models must not train on old
 data or an old tracker's beats); the scripts refuse to start a step whose inputs are missing, but
-check anyway. Background and the job tables: [README.md](README.md), sections "Run order", 4y, 4z.
+check anyway. Background and the job tables: [README.md](README.md), sections "Run order", 4al, 4am.
 
 All commands from the repo folder on the login node:
 
@@ -107,9 +107,26 @@ ls data/processed/meter/train*.pkl data/processed/meter/tracked_train_gangqinpu_
 If `drebuild` failed: read its log, fix, then move the half-built folder away and restore the old
 one before running the stage again (`mv data/processed data/processed_failed && mv data/processed_pre_v6 data/processed`).
 
+**Or queue steps 3a-5 now, behind step 2** (nobody needs to log in between steps). Right after step 2
+is submitted, while its `drebuild` and `dtrack` are still queued:
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; } \
+ && [ -n "$(ids dtrack)" ] && [ -n "$(ids drebuild)" ] \
+ && AFTER=afterok:$(ids dtrack) STAGE=train bash pace/v2_data.sh \
+ && AFTER=afterok:$(ids drebuild) bash pace/v2_btft.sh \
+ && AFTER=afterok:$(ids btexport) STAGE=finetune bash pace/v2_btft.sh \
+ && AFTER=afterany:$(ids ftres):$(ids ftmres):$(ids mresume) STAGE=use bash pace/v2_btft.sh \
+ && squeue -u "$USER"
+```
+
+Step 3a waits for `dtrack`, 3b for `drebuild`, step 4 for 3b's export, step 5 for the fine-tunes and
+3a's `nl_v6`. A failed `drebuild` / `dtrack` / export cancels what waits on it. Then check each step's
+"done when" below as its jobs finish.
+
 ---
 
-## Step 3a: the v6 models on the released Beat This! (8 jobs, 1-2 days)
+## Step 3a: the v6 models on the released Beat This!, and on PM2S's beats (11 jobs, 1-2 days)
 
 ```bash
 STAGE=train bash pace/v2_data.sh
@@ -118,12 +135,14 @@ STAGE=train bash pace/v2_data.sh
 **Done when:** `nl_v6` (the labeller every later step uses) and the meter models finished:
 
 ```bash
-for r in nl_v6 nl_v6_large nl_v6_noaria meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1; do
+for r in nl_v6 nl_v6_large nl_v6_noaria meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1 meter_v6_pmhs; do
   printf "%-20s " $r; grep -o '"phase": *"[a-z]*"' outputs/runs/$r/status.json 2>/dev/null || echo missing; done
 ```
 
 Every line should say `"phase": "done"`. One that does not after its jobs: `STAGE=train bash pace/v2_data.sh`
-again resumes it (finished runs are skipped).
+again resumes it (finished runs are skipped). `meter_v6_pmhs` is the PM2S arm (the v6 meter for round 9's
+`pm2s_hos` beats, the tracker a fine-tuned Beat This! has to beat); it is left out, with a note, if
+`outputs/runs/pm2s_hos/best.pt` is not on this account.
 
 ---
 

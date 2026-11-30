@@ -138,7 +138,8 @@ def playback_qpm(score, seconds: float | None) -> float | None:
 
 def engrave(tokens: list[str], out: Path, res: "Result", seconds: float | None = None,
             glissandi: list | None = None, stems: bool = False, two_voices: bool = False,
-            tempo: dict | None = None) -> dict:
+            tempo: dict | None = None, pkspell: bool = False,
+            engraving: bool = False, swing: str | None = None) -> dict:
     """Tokens -> ``out``/score.musicxml and score.mid (``res.files``; failures in ``res.errors``).
     ``seconds``: the performance's length, which sets the score MIDI's tempo (``playback_qpm``; the
     MusicXML carries no tempo, as the scores the comparison rates). Returns how the export went
@@ -153,13 +154,16 @@ def engrave(tokens: list[str], out: Path, res: "Result", seconds: float | None =
     note once, where music21's MIDI export would strike a tied note of a chord again). ``tempo``
     (src/tempo.py score_tempo, v2's grid): its "marks" and "words" printed in the MusicXML
     ("tempo_marks_printed": how many), and the score MIDI played at its tempo per bar
-    ("playback_tempo": "grid") instead of at the one ``playback_qpm`` ("constant")."""
+    ("playback_tempo": "grid") instead of at the one ``playback_qpm`` ("constant"). ``pkspell``: the
+    key signature and every note's spelling from PKSpell (src/pkspell.py respell). ``engraving``: clefs from each staff's range and every
+    one-voice note's stem by the engraver's rule (src/readable.py engrave_score). ``swing``: the
+    piece was written straight from swung playing (src/swing.py): its marking over the first bar."""
     import music21 as m21
     from .preprocessing.detokenize import tokens_to_musicxml, tokens_to_score
     report = {}
     deco = None
     marks = (tempo or {}).get("marks") or []
-    if glissandi or stems or marks:
+    if glissandi or stems or marks or pkspell or engraving or swing:
         def deco(score):
             if marks:   # the marks and the words (rit., accel., a tempo)
                 from .tempo import print_marks
@@ -170,6 +174,17 @@ def engrave(tokens: list[str], out: Path, res: "Result", seconds: float | None =
             if stems:
                 from .readable import stem_voices
                 report["stems_set"] = stem_voices(score)
+            if pkspell:   # before the stems: a respelled note can sit on another staff line
+                from .pkspell import respell
+                report["pkspell"] = respell(score)
+            if engraving:
+                from .readable import engrave_score
+                report.update(engrave_score(score))
+            if swing:
+                from .swing import MARKINGS
+                first = next(iter(score.parts[0].getElementsByClass(m21.stream.Measure)), None)
+                if first is not None:
+                    first.insert(0, m21.expressions.TextExpression(MARKINGS.get(swing, "Swing")))
     try:
         res.files["musicxml"] = Path(tokens_to_musicxml(tokens, str(out / "score.musicxml"), report=report,
                                                         decorate=deco, two_voices=two_voices))
@@ -614,7 +629,9 @@ class V2Pipeline(_FrontEnd):
                  tidy: bool = False, glissando: bool = False, timing_check: bool = False,
                  readable: bool = False, fix_jumps: bool = False, timing_beats: bool = False,
                  beat_decode: bool = False, two_voices: bool = False, tempo_marks: bool = False,
-                 grid_tempo: bool = True):
+                 grid_tempo: bool = True, pkspell: bool = False, engraving: bool = False, swing: bool = False,
+                 dur_chooser: bool = False, one_meter: float | None = None, refine: float = 0.0,
+                 simplicity: float = 0.0, simplify: bool = False):
         """``glissando``: find glissandos in the notes (src/glissando.py) and write each as its first
         and last note joined by a "gliss." line, not as the run of notes. ``timing_check``: a note
         written on a triplet position but played on a straight eighth or sixteenth is moved there
@@ -626,14 +643,18 @@ class V2Pipeline(_FrontEnd):
         straight (src/timing.py check_beats). ``beat_decode``: the labeller's splits of the quarter
         decoded a beat at a time, fused with the timing (src/beat_decode.py), with the parameters
         tuned for the checkpoint (beat_decode.json next to it; without one, each note's likeliest
-        split as before, and the stats say so). All off by default:
+        split as before, and the stats say so). ``dur_chooser``: each written length chosen among the
+        labeller's top candidates from the notes placed around it (src/dur_chooser.py, the chooser
+        saved next to the labeller; without one, the likeliest as before). ``one_meter``: one meter
+        per piece (src/meter.py consistent_meter) at this share, where the meter's decode.json has
+        none (None: as decode.json says). All off by default:
         the scoring script measures each as its own system. ``tempo_marks``: tempo marks from the
         grid printed in the MusicXML (src/tempo.py; off by default, so the scored MusicXML stays as
         the benchmark's references write it, without tempo). ``grid_tempo``: the score MIDI played at
         the grid's tempo bar by bar, in step with the performance (on by default; off: one tempo for
         the whole piece, playback_qpm)."""
         from .labeller import load_labeller
-        from .meter import DecodeConfig, build_meter_model
+        from .meter import DecodeConfig, load_meter
         from .notelabels import LabelSpace
         labeller_ckpt, meter_ckpt = Path(labeller_ckpt), Path(meter_ckpt)
         if device == "auto":
@@ -642,12 +663,12 @@ class V2Pipeline(_FrontEnd):
         self.amp = self.device.type == "cuda" and torch.cuda.is_bf16_supported()
         self.labeller = load_labeller(labeller_ckpt, self.device)
         self.cfg = self.labeller.cfg
-        ck = torch.load(meter_ckpt, map_location=self.device, weights_only=False)
-        self.meter = build_meter_model(ck["config"]).to(self.device).eval()
-        self.meter.load_state_dict(ck["model"])
+        self.meter = load_meter(meter_ckpt, self.device)   # an ensemble run: its members and views (src/meter.py)
         dfile = meter_ckpt.parent / "decode.json"
         self.decode_cfg = (DecodeConfig.from_dict(json.loads(dfile.read_text())["decode"]) if dfile.exists()
                            else DecodeConfig())
+        if one_meter is not None and not self.decode_cfg.one_meter:
+            self.decode_cfg.one_meter = float(one_meter)
         vocab_path = ScorePipeline._find(vocab, labeller_ckpt, "vocab.json")
         self.vocab = Vocab.load(str(vocab_path))
         self.space = LabelSpace(self.vocab.itos)
@@ -669,31 +690,55 @@ class V2Pipeline(_FrontEnd):
         self.timing_beats = bool(timing_beats)
         self.fix_jumps = bool(fix_jumps)
         self.two_voices = bool(two_voices)
+        self.pkspell = bool(pkspell)       # key and spellings from PKSpell (src/pkspell.py)
+        self.engraving = bool(engraving)   # clefs by range, one-voice stems by the engraver's rule (src/readable.py)
+        self.swing = bool(swing)           # swung playing written straight under a swing marking (src/swing.py)
         from .beat_decode import BeatDecode
         self.beat_params = BeatDecode.load(labeller_ckpt.parent)   # None: not tuned for this labeller
         self.beat_decode = bool(beat_decode)
         self.tempo_marks = bool(tempo_marks)
         self.grid_tempo = bool(grid_tempo)
+        from .dur_chooser import DurChooser
+        self.dur_chooser = DurChooser.load(labeller_ckpt.parent, self.device) if dur_chooser else None
+        self.dur_chooser_missing = bool(dur_chooser) and self.dur_chooser is None
+        self.simplify = bool(simplify)     # rare written lengths made plain (src/readable.py simplify_lengths)
+        self.simplicity = float(simplicity)   # rarer rhythms cost extra (src/labeller.py rhythm_complexity)
+        self.refine = float(refine)        # the labeller's bar lines fed back to the meter decoder (src/grid_sources.py)
         self.info = {"system": "v2", "labeller": str(labeller_ckpt), "meter": str(meter_ckpt),
                      "params_M": round((n_lab + n_met) / 1e6, 1), "device": str(self.device),
                      "decode": self.decode_cfg.to_dict()}
 
     # ------------------------------------------------------------------ steps
-    def grid(self, notes: np.ndarray, beats: tuple, fix_jumps: bool | None = None) -> dict:
+    def grid(self, notes: np.ndarray, beats: tuple, fix_jumps: bool | None = None, logp_fn=None) -> dict:
         """The meter model's grid of the whole performance on these beats, with its key signature
-        (``fix_jumps``: the pipeline's setting if None; the count in "jumps_fixed")."""
-        from .meter import cover_notes, predict_grid, refine_grid, uses_aux
+        (``fix_jumps``: the pipeline's setting if None; the count in "jumps_fixed"). ``logp_fn``
+        (beat times, log-probabilities) -> log-probabilities: changes the model's before decoding
+        (src/grid_sources.py spliced_logp: a perfect meter model where the ground truth reaches)."""
+        from .meter import cover_notes, grid_from_logp, predict_logp, refine_grid, uses_aux
         from .notelabels import estimate_key
         # a meter model trained with a second tracker (train_meter.py --aux pm2s) reads PM2S's beats of the notes too
         aux = self.pm2s_beats(notes) if uses_aux(self.meter.cfg) else None
-        g = predict_grid(self.meter, notes, np.asarray(beats[0], np.float64), np.asarray(beats[1], bool),
-                         self.device, self.decode_cfg, aux=aux)
+        bt = np.asarray(beats[0], np.float64)
+        lp = predict_logp(self.meter, notes, bt, np.asarray(beats[1], bool), self.device, aux)
+        if logp_fn is not None and lp is not None:
+            lp = logp_fn(bt, lp)
+        g = grid_from_logp(bt, lp, self.decode_cfg)
         g = refine_grid(g, notes[:, ONSET], self.decode_cfg)  # beat times onto the notes (off unless decode.json says)
         g = cover_notes(g, float(notes[:, ONSET].min()))  # a pickup before the first tracked beat's bar
         g["jumps_fixed"] = 0
         if self.fix_jumps if fix_jumps is None else fix_jumps:
             from .readable import fix_jumps as fix
             g["jumps_fixed"] = fix(g)
+        g["key"] = estimate_key(notes)
+        return g
+
+    def given_grid(self, notes: np.ndarray, grid: dict) -> dict:
+        """A grid from elsewhere (src/grid_sources.py score_grid) made ready as ``grid`` makes the
+        meter model's: bars added before it for a pickup, the key signature."""
+        from .meter import cover_notes
+        from .notelabels import estimate_key
+        g = cover_notes(dict(grid), float(notes[:, ONSET].min()))
+        g["jumps_fixed"] = 0
         g["key"] = estimate_key(notes)
         return g
 
@@ -759,13 +804,15 @@ class V2Pipeline(_FrontEnd):
         coll = TruncatingCollate(self.cfg.max_notes, 10 ** 9)
         bd = self.beat_decode if beat_decode is None else bool(beat_decode)
         bparams = self.beat_params if bd else None   # None also when not tuned
+        dc = dict(dur_chooser=self.dur_chooser, frames=frames) if self.dur_chooser is not None else {}
+        dc["simplicity"] = self.simplicity
         placed = predict_placed(self.labeller, items, coll, self.device, self.amp, self.space, carried=False,
-                                delete_above=delete_above, beat_decode=bparams)
+                                delete_above=delete_above, beat_decode=bparams, **dc)
         staves = piece_staves([p.staff for pl in placed for p in pl])
         folded = sum(p.staff >= staves for pl in placed for p in pl)
         if folded:  # a stray third / fourth staff: those notes on their likeliest of the staves kept
             placed = predict_placed(self.labeller, items, coll, self.device, self.amp, self.space, carried=False,
-                                    staves=staves, delete_above=delete_above, beat_decode=bparams)
+                                    staves=staves, delete_above=delete_above, beat_decode=bparams, **dc)
         notes_out = []
         skip = np.asarray(drop, bool) if drop is not None else np.zeros(len(notes), bool)
         for w, win, pl in zip(windows, frames, placed):
@@ -786,6 +833,7 @@ class V2Pipeline(_FrontEnd):
         if tb:       # whole beats the timing says are straight sixteenths, not the labeller's triplets
             from .timing import check_beats
             beat_fixed = check_beats(notes_out, notes[:, ONSET], grid, list(grid["bars"]))
+        self._last_placed = [(p.src, p.bar, p.pos) for p in notes_out if p.src >= 0 and not p.grace]
         graces = attach_graces(notes_out, list(grid["bars"]))
         tidied = tidy_lengths(notes_out, list(grid["bars"])) if tidy else 0
         rd = self.readable if readable is None else bool(readable)
@@ -793,6 +841,14 @@ class V2Pipeline(_FrontEnd):
         if rd:   # short rests closed, small overlaps trimmed (before a glissando's start is set to reach its end)
             from .readable import readable_lengths
             closed, trimmed = readable_lengths(notes_out, list(grid["bars"]))
+        simplified = 0
+        if self.simplify:   # after the readability rules, before swing (which moves starts and ends alike)
+            from .readable import simplify_lengths
+            simplified = simplify_lengths(notes_out, list(grid["bars"]))
+        swung, swing_kind = 0, None
+        if self.swing:   # swung pairs written straight (after the lengths are tidied: it moves starts and ends alike)
+            from .swing import write_swing
+            swung, swing_kind = write_swing(notes_out, list(grid["bars"]))
         key = int(grid.get("key", 0))
         bars = [(ts, key) for ts in grid["bars"]] or [("4/4", key)]
         opens = True
@@ -832,6 +888,9 @@ class V2Pipeline(_FrontEnd):
                         "beat_decode": ((self.beat_params.to_dict() if self.beat_params else "not tuned") if bd
                                         else False),
                         "readable": rd, "rests_closed": closed, "overlaps_trimmed": trimmed,
+                        "swing": swing_kind, "swing_written_straight": swung,
+                        "simplicity": self.simplicity, "lengths_simplified": simplified,
+                        "dur_chooser": self.dur_chooser is not None, "dur_chooser_missing": self.dur_chooser_missing,
                         "follow": follow_map(grid, notes_out), "tempo": tempo}
 
     # ------------------------------------------------------------------ all of it
@@ -839,8 +898,11 @@ class V2Pipeline(_FrontEnd):
             beat_checkpoint: str = "final0", delete_above: float | None = None, tidy: bool | None = None,
             beat_source: str = "beat_this", glissando: bool | None = None, timing_check: bool | None = None,
             readable: bool | None = None, fix_jumps: bool | None = None, timing_beats: bool | None = None,
-            beat_decode: bool | None = None, two_voices: bool | None = None, **_) -> Result:
+            beat_decode: bool | None = None, two_voices: bool | None = None, grid_given=None, logp_fn=None,
+            **_) -> Result:
         """``beats``: (times, down) in the input's seconds, given instead of tracking them.
+        ``grid_given``: the grid from elsewhere instead of the meter model's (a dict, or a function
+        (notes, beats) -> dict or None: src/grid_sources.py); ``logp_fn``: see ``grid``.
         ``beat_checkpoint``: the Beat This! model that tracks them (scripts/system_scores.py gives
         each ASAP test piece the cross-validation model that never heard it). ``beat_source``:
         beat_this (the recording; a MIDI input rendered to audio first) or pm2s (PM2S on the notes:
@@ -899,7 +961,15 @@ class V2Pipeline(_FrontEnd):
             return res
         progress("grid", 0.0, "the metrical grid of the piece")
         t = time.perf_counter()
-        grid = self.grid(notes, beats, fix_jumps=fix_jumps)
+        if grid_given is not None:
+            gg = grid_given(notes, beats) if callable(grid_given) else grid_given
+            if gg is None:
+                res.errors.append("v2: the given grid source has no grid for this input")
+                res.stats = {**self.info, "notes": int(len(notes)), **timing}
+                return res
+            grid = self.given_grid(notes, gg)
+        else:
+            grid = self.grid(notes, beats, fix_jumps=fix_jumps, logp_fn=logp_fn)
         timing["grid_s"] = round(time.perf_counter() - t, 1)
         t = time.perf_counter()
         found = []
@@ -907,9 +977,24 @@ class V2Pipeline(_FrontEnd):
             from .glissando import find_glissandi, inner_mask
             found = find_glissandi(notes)
         drop = ~inner_mask(len(notes), found) if found else None
-        tokens, counts = self.label(notes, pedal, grid, progress, delete_above=delete_above, tidy=tidy,
-                                    glissandi=found, drop=drop, timing_check=timing_check, readable=readable,
-                                    timing_beats=timing_beats, beat_decode=beat_decode)
+        lab_kw = dict(delete_above=delete_above, tidy=tidy, glissandi=found, drop=drop, timing_check=timing_check,
+                      readable=readable, timing_beats=timing_beats, beat_decode=beat_decode)
+        tokens, counts = self.label(notes, pedal, grid, progress, **lab_kw)
+        refined = None
+        if self.refine > 0 and grid_given is None:   # the labeller's bar lines back into the decoder, then label again
+            from .grid_sources import labeller_bar_votes, with_votes
+            votes = labeller_bar_votes(self._last_placed, grid, notes[:, ONSET], beats[0])
+            base_fn = logp_fn
+
+            def fn(bt, lp):
+                lp = base_fn(bt, lp) if base_fn is not None else lp
+                return with_votes(lp, votes, self.refine)
+            grid2 = self.grid(notes, beats, fix_jumps=fix_jumps, logp_fn=fn)
+            refined = int(len(set(np.round(np.asarray(grid2.get("bar_t", []), np.float64), 2))
+                              ^ set(np.round(np.asarray(grid.get("bar_t", []), np.float64), 2))))
+            if refined:
+                grid = grid2
+                tokens, counts = self.label(notes, pedal, grid, progress, **lab_kw)
         gl = counts.pop("glissandi")
         tempo = counts.pop("tempo")
         timing["score_s"] = round(time.perf_counter() - t, 1)
@@ -919,7 +1004,8 @@ class V2Pipeline(_FrontEnd):
         progress("engrave", 0.0, "writing MusicXML")
         export = engrave(tokens, out, res, float(notes[:, OFFSET].max() - notes[:, ONSET].min()), glissandi=gl,
                          stems=counts["readable"], two_voices=self.two_voices if two_voices is None else bool(two_voices),
-                         tempo=tempo)
+                         tempo=tempo, pkspell=self.pkspell, engraving=self.engraving,
+                         swing=counts.get("swing"))
         written = counts.pop("bar_ts")  # the score's bars (the grid's, up to the bar the music ends in)
         ts = Counter(written)
         dur = float(notes[:, OFFSET].max() - notes[:, ONSET].min())
@@ -932,6 +1018,7 @@ class V2Pipeline(_FrontEnd):
                      **counts, "tokens": len(tokens), "export": export,
                      "glissando": bool(self.glissando if glissando is None else glissando),
                      "jumps_fixed": int(grid.get("jumps_fixed", 0)),
+                     "refine": self.refine, "refined_bar_lines": refined,
                      "glissandi_found": len(found),
                      "glissandi": [{k: v for k, v in g.items() if k not in ("start", "end", "inner")}
                                    | {"bar": int(g["start"][0]) + 1} for g in gl],

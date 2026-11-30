@@ -75,7 +75,8 @@ def reference_decode(lb, ls, lt, cfg, ts_idx):
     steps = [int(s * GRID) for s in Q_STEPS]
 
     def emit(j, c, p):
-        return cfg.bar_weight * (lb[j, 1] if p == 0 else lb[j, 0]) + cfg.ts_weight * lt[j, c]
+        pri = cfg.ts_prior_weight * cfg.ts_prior[c] if cfg.ts_prior_weight > 0 and cfg.ts_prior else 0.0
+        return cfg.bar_weight * (lb[j, 1] if p == 0 else lb[j, 0]) + cfg.ts_weight * lt[j, c] + pri
     score = {s: emit(0, *s) for s in states}
     back = []
     for j in range(1, len(lb)):
@@ -158,8 +159,10 @@ def test_decode_matches_reference():
         k = int(rng.integers(4, 14))
         lb, ls = lsm(rng.normal(size=(k, 2)) * 2), lsm(rng.normal(size=(k, len(Q_STEPS))) * 2)
         lt = lsm(rng.normal(size=(k, len(TS_CLASSES))))
-        cfg = DecodeConfig() if trial % 2 == 0 else DecodeConfig(ts_change=math.log(0.2), mid_step_bar=math.log(0.5),
-                                                                 ts_weight=0.5, bar_weight=2.0)
+        pri = tuple(lsm(rng.normal(size=(1, len(TS_CLASSES))))[0])
+        cfg = (DecodeConfig() if trial % 3 == 0 else
+               DecodeConfig(ts_change=math.log(0.2), mid_step_bar=math.log(0.5), ts_weight=0.5, bar_weight=2.0,
+                            ts_prior_weight=0.0 if trial % 3 == 1 else 1.5, ts_prior=pri))
         assert decode(lb, ls, lt, cfg, ts_idx) == reference_decode(lb, ls, lt, cfg, ts_idx), trial
     # bar_weight: bar cues every 3 beats against a time-signature head sure of 4/4: a weak bar head
     # keeps 4/4, a strong one makes the bars 3/4
@@ -177,9 +180,10 @@ def test_beat_features_and_key():
     t = 0.5 * np.arange(8)
     notes = np.array([[36, 0.0, 0.4, 100], [60, 0.0, 0.4, 70], [64, 0.25, 0.4, 50], [67, 1.0, 1.4, 90]], np.float32)
     f = beat_features(notes, t, np.arange(8) % 4 == 0)
-    from src.meter import N_ALL_FEATURES
-    assert f.shape == (8, N_ALL_FEATURES) and np.isfinite(f).all()
-    assert (f[:, N_BEAT_FEATURES:] == 0).all()                # no second tracker: its features all 0
+    from src.meter import N_FEATURE_COLUMNS
+    assert f.shape == (8, N_FEATURE_COLUMNS) and np.isfinite(f).all()
+    from src.meter import N_ALL_FEATURES as N_AUX_END
+    assert (f[:, N_BEAT_FEATURES:N_AUX_END] == 0).all()       # no second tracker: its features all 0
     assert f[0, 3] == 1 and f[1, 3] == 0                      # the tracker's downbeat flag
     assert f[0, 5 + 6] > 0                                    # a note half way through beat 0
     assert (f[:, 26] == 0).all()                              # unused, as in the first meter model
@@ -348,7 +352,8 @@ def test_long_steps_and_pickup_bars():
         g = grid_from_logp(t, oracle_logp(t, gt))
         assert np.allclose(g["q"], q_beats), (ts, g["q"])
         assert np.allclose(g["bar_q"], np.arange(0, 13, L)) and g["bars"] == [ts] * len(g["bar_q"]), (ts, g["bar_q"])
-        assert grid_scores(g, gt) == {"beat_f": 1.0, "downbeat_f": 1.0, "ts_acc": 1.0, "level_ok": 1.0}
+        assert {k: v for k, v in grid_scores(g, gt).items() if k in ("beat_f", "downbeat_f", "ts_acc", "level_ok")} == \
+        {"beat_f": 1.0, "downbeat_f": 1.0, "ts_acc": 1.0, "level_ok": 1.0} and grid_scores(g, gt)["ts_acc_equiv"] == 1.0
     g = grid_from_states(np.array([1.5, 2.0, 2.5, 3.0, 3.5]), [(0, 0), (0, 12), (0, 24), (0, 36), (0, 0)])  # 4/4 from 1.5 s
     assert cover_notes(g, 1.5) is g and cover_notes(g, 1.49) is g      # within 1/24 quarter: no bar added
     c = cover_notes(g, 1.0)                                             # one quarter (0.5 s) early: a pickup
@@ -384,6 +389,47 @@ def test_tempo_prior():
     assert np.allclose(np.diff(near_120["q"]), 1.0) and np.allclose(np.diff(near_60["q"]), 0.5)
 
 
+def test_ts_prior():
+    """The time-signature prior: off by default and with an empty prior; ts_logprior averages the
+    sources' shares (a large source does not outweigh a small one), beats outside the classes left
+    out; on, it turns a time-signature head torn between 4/4 and 12/8 towards the written scores'
+    more common one; decode.json round trip; the tuning keeps it off on a tie."""
+    from scripts.eval_meter import TS_PRIOR_SEARCH, tune_ts_prior
+    from src.meter import ts_logprior
+    i44, i128 = TS_CLASSES.index("4/4"), TS_CLASSES.index("12/8")
+    perf = lambda c, n: {"gt": {"ts": np.full(n, c)}}  # noqa: E731
+    pri = ts_logprior([[perf(i44, 900), perf(-1, 50)], [perf(i128, 100)]], alpha=0.0)
+    p = np.exp(pri)
+    assert len(pri) == len(TS_CLASSES) and abs(p.sum() - 1) < 1e-9 and abs(p[i44] - 0.5) < 1e-9 and abs(p[i128] - 0.5) < 1e-9
+    assert ts_logprior([[], [perf(-1, 5)]]) == ()
+    smooth = np.exp(ts_logprior([[perf(i44, 10)]]))
+    assert (smooth > 0).all() and smooth.argmax() == i44
+    assert DecodeConfig().ts_prior_weight == 0.0 and DecodeConfig().ts_prior == ()
+    rt = DecodeConfig.from_dict(json.loads(json.dumps(DecodeConfig(ts_prior_weight=2, ts_prior=pri).to_dict())))
+    assert rt == DecodeConfig(ts_prior_weight=2.0, ts_prior=pri) and isinstance(rt.ts_prior, tuple)
+    # a 4/4 piece's beats, the time-signature head slightly preferring 12/8 throughout, bar cues neutral
+    gt = annotation_grid(ann(bars=6))
+    tg = targets(gt["t"], gt)
+    k = len(gt["t"])
+    ls = onehot(tg["step"], len(Q_STEPS))
+    lb = np.log(np.full((k, 2), 0.5))
+    lt = np.full((k, len(TS_CLASSES)), math.log(1e-4))
+    lt[:, i128], lt[:, i44] = math.log(0.52), math.log(0.48)
+    lp = {"bar": lb, "step": ls, "ts": lt}
+    favour44 = ts_logprior([[perf(i44, 900), perf(i128, 100)]])   # the written scores: 4/4 nine times as common
+    assert set(grid_from_logp(gt["t"], lp, DecodeConfig())["bars"]) == {"12/8"}
+    assert set(grid_from_logp(gt["t"], lp, DecodeConfig(ts_prior=favour44))["bars"]) == {"12/8"}    # weight 0: off
+    assert set(grid_from_logp(gt["t"], lp, DecodeConfig(ts_prior_weight=1.0, ts_prior=favour44))["bars"]) == {"4/4"}
+    # tuning: on validation where the prior changes nothing, it stays off
+    perfs = [{"gt": gt}]
+    flat = {"bar": lb, "step": ls, "ts": onehot(tg["ts"], len(TS_CLASSES))}
+    cfg, info = tune_ts_prior([("asap", perfs, [flat], [(gt["t"], gt["down"])])], DecodeConfig(), favour44)
+    assert cfg.ts_prior_weight == 0.0 and cfg.ts_prior == favour44 and set(info["ts_prior_by_weight"]) == {str(w) for w in TS_PRIOR_SEARCH}
+    # where it fixes the meter, it is turned on
+    cfg, info = tune_ts_prior([("asap", perfs, [lp], [(gt["t"], gt["down"])])], DecodeConfig(), favour44)
+    assert cfg.ts_prior_weight > 0 and info["ts_prior_tuned"]["asap"]["ts_acc"] > info["ts_prior_off"]["asap"]["ts_acc"]
+
+
 def test_level_choice():
     """The note-value level of a piece: time signatures at halved / doubled values (only ones the
     classes have), the grid scaled with its bar lines kept, the written tempo, the right-level
@@ -403,7 +449,8 @@ def test_level_choice():
     assert grid_scores(half, true)["level_ok"] == 0.0 and grid_scores(half, true)["ts_acc"] == 0.0
     up = scale_grid(half, 2)
     assert up["bars"] == ["3/4"] * len(half["bars"]) and np.allclose(up["bar_t"], half["bar_t"]) and up["level"] == 2.0
-    assert grid_scores(up, true) == {"beat_f": 1.0, "downbeat_f": 1.0, "ts_acc": 1.0, "level_ok": 1.0}
+    assert {k: v for k, v in grid_scores(up, true).items() if k in ("beat_f", "downbeat_f", "ts_acc", "level_ok")} == \
+        {"beat_f": 1.0, "downbeat_f": 1.0, "ts_acc": 1.0, "level_ok": 1.0} and grid_scores(up, true)["ts_acc_equiv"] == 1.0
     assert scale_grid(half, 1) is half and scale_grid(dict(half, bars=["9/8"]), 2) is None
     assert choose_level(half, DecodeConfig())["level"] == 1.0                      # off by default
     prior = DecodeConfig(level_weight=1.0)                                          # 60 qpm is far from 116, 120 is near
@@ -450,6 +497,40 @@ def test_tempo_head():
     lp = predict_logp(m, notes, a["t"], a["down"])
     assert lp["tempo"].shape == (2,) and lp["tempo"][1] > 0 and lp["bar"].shape == (len(a["t"]), 2)
     assert "tempo" not in predict_logp(off, notes, a["t"], a["down"])
+
+
+def test_pos_head():
+    """The position-in-bar head: off by default (no layer, no output: old checkpoints load as
+    before); its targets are each beat's eighth note from the bar line before it (none before the
+    first bar line); decoding with the true positions as log-probs reproduces the annotated grid
+    (exact and with a wrong bar head); the model's head trains and reaches the decoder."""
+    import torch
+    from src.meter import N_BAR_POS, MeterConfig, meter_loss
+    a = annotation_grid(ann(beats_per_bar=(3,), bars=6))        # 3/4, a one-beat pickup
+    tg = targets(a["t"], a)
+    assert tg["pos"][0] == -1 and tg["pos"][1:].tolist() == [0, 2, 4] * 6, tg["pos"]
+    lb, ls, lt = onehot(tg["bar"], 2), onehot(tg["step"], len(Q_STEPS)), onehot(tg["ts"], len(TS_CLASSES))
+    lpos = onehot(tg["pos"], N_BAR_POS)
+    want = grid_scores(grid_from_states(a["t"], decode(lb, ls, lt)), a)
+    got = grid_scores(grid_from_states(a["t"], decode(lb, ls, lt, logp_pos=lpos)), a)
+    assert got["downbeat_f"] == want["downbeat_f"] == 1.0, (got, want)
+    flat = np.log(np.full((len(a["t"]), 2), 0.5))                 # no bar evidence: the positions alone place it
+    alone = grid_scores(grid_from_states(a["t"], decode(flat, ls, lt, logp_pos=lpos)), a)
+    assert alone["downbeat_f"] == 1.0, alone
+    off = build_meter_model(MeterConfig(d_model=32, layers=1, n_heads=4, ff=64).to_dict())
+    on = build_meter_model(MeterConfig(d_model=32, layers=1, n_heads=4, ff=64, n_pos=N_BAR_POS).to_dict())
+    assert not hasattr(off, "pos") and set(off.state_dict()) < set(on.state_dict())
+    assert on.load_state_dict(off.state_dict(), strict=False).missing_keys == ["pos.weight", "pos.bias"]
+    notes = np.array([[60, 0.1 * k, 0.1 * k + 0.2, 70] for k in range(40)], np.float32)
+    x, mask, nin, tgs = collate([sample({"notes": notes, "gt": a}, np.random.default_rng(0))])
+    out = on(x, mask, nin)
+    assert out["pos"].shape == (1, len(a["t"]), N_BAR_POS) and "pos" not in off(x, mask, nin)
+    loss, parts = meter_loss(out, tgs)
+    assert "pos" in parts and math.isfinite(parts["pos"])
+    assert "pos" not in meter_loss(off(x, mask, nin), tgs)[1]
+    lp = predict_logp(on, notes, a["t"], a["down"])
+    assert lp["pos"].shape == (len(a["t"]), N_BAR_POS) and "pos" not in predict_logp(off, notes, a["t"], a["down"])
+    grid_from_logp(a["t"], lp)                                    # decodes with it
 
 
 def test_window_frame():

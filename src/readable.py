@@ -151,6 +151,49 @@ def readable_lengths(placed: list, bar_ts: list[str], gap: Fraction = GAP) -> tu
     return closed, trimmed
 
 
+SIMPLE = tuple(Fraction(x) for x in ("1/4", "1/2", "3/4", "1", "3/2", "2", "3", "4"))
+
+
+def simplify_lengths(placed: list, bar_ts: list[str]) -> int:
+    """Written lengths in a rarer subdivision (src/labeller.py rhythm_complexity: 32nds, triplets,
+    quintuplets ...) made plain: a short note played detached (the labeller writes what was played:
+    an off-beat eighth held for 1/6 of a beat) is written as an arrangement writes it, up to its
+    staff's next onset when that gap is a plain value no longer than the beat, else the plain value
+    nearest to its length that still ends by that onset. Notes on a rare position keep their
+    length (a real triplet's notes stay triplets). Changes ``placed`` in place; returns how many."""
+    from .labeller import rhythm_complexity
+    from .pipeline import _bar_starts
+    starts = _bar_starts(placed, bar_ts)
+    at = lambda p: starts[p.bar] + Fraction(p.pos)  # noqa: E731
+    onsets = {}
+    for p in placed:
+        if not p.grace:
+            onsets.setdefault(p.staff, set()).add(at(p))
+    onsets = {k: sorted(v) for k, v in onsets.items()}
+    changed = 0
+    for p in placed:
+        if p.grace or not p.total or rhythm_complexity(p.total) == 0:
+            continue
+        pos = Fraction(p.pos)
+        if rhythm_complexity(pos - (pos.numerator // pos.denominator)) > 0:
+            continue
+        q = at(p)
+        on = onsets[p.staff]
+        k = bisect_right(on, q)
+        gap = on[k] - q if k < len(on) else None
+        if gap is not None and gap <= 1 and rhythm_complexity(gap) == 0:
+            new = gap
+        else:
+            fits = [v for v in SIMPLE if gap is None or v <= gap]
+            if not fits:
+                continue
+            new = min(fits, key=lambda v: abs(v - Fraction(p.total)))
+        if new != p.total:
+            p.total = new
+            changed += 1
+    return changed
+
+
 def stem_voices(score) -> int:
     """Stems up for the higher voice, down for the others, and the rests of all but the fullest voice
     hidden, in every measure where a staff has two voices or more (module docstring). Changes the
@@ -176,3 +219,83 @@ def stem_voices(score) -> int:
                         r.style.hideObjectOnPrint = True
             n += 1
     return n
+
+
+# ---------------------------------------------------------------------------------------------
+# engraving: clefs from each staff's range, stems from where the notes sit (engrave_score)
+# ---------------------------------------------------------------------------------------------
+# The whole-piece benchmark rates stem direction (Beyer & Dai's score similarity): v2's error was
+# ~51% against Beyer & Dai's 25%, because v2 set stems only where a staff has two voices
+# (stem_voices) and left every other note's to the viewer, while engraved scores (the references)
+# give each one. The engraver's rule for one voice: a stem goes down when the note (the chord's
+# note farthest from the middle line) is above the staff's middle line, up when below, down on the
+# line; notes beamed together share one direction, decided by the note farthest from the line.
+# Beams are not made yet when this runs, so a beam group is approximated by the notes shorter than
+# the beat inside one beat. The clef: v2 wrote treble over bass always; a lower staff that lies
+# mostly above middle C (the left hand in Lemon's opening) is written in treble, an upper staff
+# mostly below the G under middle C in bass.
+
+TREBLE_MID, BASS_MID = 35, 23      # diatonic note numbers (music21) of B4 and D3, the middle lines
+LOW_TREBLE, HIGH_BASS = 60, 55     # median MIDI pitch for a lower staff in treble / upper staff in bass
+
+
+def choose_clefs(score) -> int:
+    """Each staff's clef from its notes' median pitch (only the first two staves; module comment);
+    returns how many staves changed clef."""
+    import music21 as m21
+    changed = 0
+    for i, part in enumerate(list(score.parts)[:2]):
+        ps = [p.midi for n in part.flatten().notes for p in n.pitches]
+        if not ps:
+            continue
+        med = float(np.median(ps))
+        want = ("treble" if i == 0 and med >= HIGH_BASS or i == 1 and med >= LOW_TREBLE else "bass")
+        first = next(iter(part.getElementsByClass(m21.stream.Measure)), None)
+        if first is None:
+            continue
+        cur = first.clef or next(iter(first.recurse().getElementsByClass(m21.clef.Clef)), None)
+        cur_name = "treble" if isinstance(cur, m21.clef.TrebleClef) else "bass" if isinstance(cur, m21.clef.BassClef) else None
+        if cur_name != want:
+            first.clef = m21.clef.TrebleClef() if want == "treble" else m21.clef.BassClef()
+            changed += 1
+    return changed
+
+
+def _middle(part) -> int:
+    import music21 as m21
+    c = next(iter(part.recurse().getElementsByClass(m21.clef.Clef)), None)
+    return BASS_MID if isinstance(c, m21.clef.BassClef) else TREBLE_MID
+
+
+def engrave_stems(score) -> int:
+    """Stems of every note in a one-voice measure, by the engraver's rule (module comment); measures
+    with two voices or more keep stem_voices's. Returns how many notes got a stem direction."""
+    import music21 as m21
+    n = 0
+    for part in score.parts:
+        mid = _middle(part)
+        for meas in part.getElementsByClass(m21.stream.Measure):
+            if len(list(meas.voices)) >= 2:
+                continue
+            ts = meas.getContextByClass(m21.meter.TimeSignature)
+            beat = float(ts.beatDuration.quarterLength) if ts is not None else 1.0
+            groups = {}
+            for el in meas.flatten().notes:
+                if el.duration.isGrace or float(el.quarterLength) >= 4.0:   # whole notes have no stem
+                    continue
+                short = float(el.quarterLength) < beat
+                key = ("beat", int(float(el.offset) // beat)) if short else ("own", id(el))
+                groups.setdefault(key, []).append(el)
+            for els in groups.values():
+                d = [p.diatonicNoteNum - mid for el in els for p in el.pitches]
+                up_far, down_far = max(d), -min(d)
+                direction = "down" if up_far >= down_far else "up"
+                for el in els:
+                    el.stemDirection = direction
+                    n += 1
+    return n
+
+
+def engrave_score(score) -> dict:
+    """The clefs, then the one-voice stems (the middle line depends on the clef)."""
+    return {"clefs_changed": choose_clefs(score), "stems_engraved": engrave_stems(score)}
