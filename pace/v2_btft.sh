@@ -10,6 +10,10 @@
 #                                           # STAGE=base ran: the base model finished or queued is kept)
 #   STAGE=finetune bash pace/v2_btft.sh     # stage 2, after stage 1: the 10 fine-tunes (8 jobs)
 #   STAGE=use bash pace/v2_btft.sh          # stage 3, after stage 2: beats, meter models, whole pieces (8 jobs)
+# AFTER=<Slurm dependency> (e.g. AFTER=afterok:123): every job of the stage that waits for nothing waits for
+# that instead, so each stage can be queued behind the one before it (train behind pace/v2_data.sh's
+# drebuild, finetune behind btexport, use behind the fine-tunes' ftres / ftmres and pace/v2_data.sh's
+# mresume); the stage's checks that the earlier stage finished are then left to the jobs.
 #
 # Why: the released Beat This! trained on ASAP (our benchmark pieces among them) and barely on piano
 # otherwise (it dropped ASAP's rubato pieces; no pop piano): on Gangqinpu it tracks the wrong tempo
@@ -72,6 +76,7 @@ REL=${REL:-nl_gq_mc+meter_v4_gq}   # the release: the tracker-alone comparison
 SHARDS=${SHARDS:-3}
 WORKERS=${WORKERS:-20}
 BD=${BD:-$HOME/scratch/beyer_dai}
+AFTER=${AFTER:-}
 case "$STAGE" in base|train|finetune|use) ;; *) echo "STAGE must be base, train, finetune or use, not $STAGE"; exit 1 ;; esac
 case ",$EXCLUDE," in *,asap,*) ;; *) echo "EXCLUDE must keep asap out of the base model"; exit 1 ;; esac
 if [ -z "${SOUNDFONTS:-}" ]; then
@@ -84,7 +89,9 @@ fi
 # the run order: the v6 data must be built (pace/v2_data.sh STAGE=build), or the export would take the old data
 # (the base model alone needs none of it: STAGE=base)
 if [ "$STAGE" != base ]; then
-[ -d data/processed_pre_v6 ] || { echo "the v6 data is not built yet: pace/v2_data.sh (STAGE=fetch, then STAGE=build) first"; exit 1; }
+if [ -z "$AFTER" ]; then
+  [ -d data/processed_pre_v6 ] || { echo "the v6 data is not built yet: pace/v2_data.sh (STAGE=fetch, then STAGE=build) first"; exit 1; }
+fi
 [ -n "$(ls data/raw/pianocore/atepp_tk/rows-*.parquet 2>/dev/null)" ] || echo "note: no re-transcribed recordings (data/raw/pianocore/atepp_tk): the export has no downloaded classical recordings"
 for f in data/processed/meter/train.pkl data/processed/meter/train_gangqinpu.pkl data/processed/meter/train_periscope.pkl \
          data/raw/asap_bd/metadata.csv configs/beat_noise_bt_gangqinpu.json outputs/system_eval/manifest.json \
@@ -101,9 +108,10 @@ ID=""
 submit() {
   local name=$1
   shift
-  local kill=()
-  case " $* " in *" --dependency=afterok:"*) kill=(--kill-on-invalid-dep=yes) ;; esac
-  ID=$(sbatch --parsable -J "$name" -o "slurm-$name-%j.out" ${kill[@]+"${kill[@]}"} "$@")
+  local dep=() kill=()
+  case " $* " in *" --dependency="*) ;; *) [ -n "$AFTER" ] && dep=("--dependency=$AFTER") ;; esac
+  case " $* ${dep[*]+${dep[*]}} " in *" --dependency=afterok:"*) kill=(--kill-on-invalid-dep=yes) ;; esac
+  ID=$(sbatch --parsable -J "$name" -o "slurm-$name-%j.out" ${kill[@]+"${kill[@]}"} ${dep[@]+"${dep[@]}"} "$@")
   n=$((n + 1))
 }
 
@@ -149,8 +157,12 @@ if [ "$STAGE" = train ]; then
 fi
 
 if [ "$STAGE" = finetune ]; then
-  [ -f "outputs/beat_this/$BASE/final.ckpt" ] || { echo "outputs/beat_this/$BASE not finished: stage 1 (train) first"; exit 1; }
-  [ -f data/beat_this_ft/pieces.json ] || { echo "no data/beat_this_ft/pieces.json: stage 1's export first"; exit 1; }
+  if [ -z "$AFTER" ]; then
+    [ -f "outputs/beat_this/$BASE/final.ckpt" ] || { echo "outputs/beat_this/$BASE not finished: stage 1 (train) first"; exit 1; }
+    [ -f data/beat_this_ft/pieces.json ] || { echo "no data/beat_this_ft/pieces.json: stage 1's export first"; exit 1; }
+  else
+    echo "the fine-tunes wait for $AFTER"
+  fi
   run() {  # <set: bt_ft or bt_ftm> <full or a fold> <hours>: one fine-tune
     local mt=""
     [ "$1" = bt_ftm ] && mt="--multitask"
@@ -179,14 +191,19 @@ if [ "$STAGE" = finetune ]; then
 fi
 
 # stage 3: using them
-for set in bt_ft bt_ftm; do
-  for r in "${set}_full" $(for ((f = 0; f < K; f++)); do echo "${set}_fold$f"; done); do
-    [ -f "outputs/beat_this/$r/final.ckpt" ] || { echo "outputs/beat_this/$r not finished: stage 2 (finetune) first"; exit 1; }
+if [ -z "$AFTER" ]; then
+  for set in bt_ft bt_ftm; do
+    for r in "${set}_full" $(for ((f = 0; f < K; f++)); do echo "${set}_fold$f"; done); do
+      [ -f "outputs/beat_this/$r/final.ckpt" ] || { echo "outputs/beat_this/$r not finished: stage 2 (finetune) first"; exit 1; }
+    done
   done
-done
-done_run() { grep -q '"phase": "done"' "outputs/runs/$1/status.json" 2>/dev/null; }   # as pace/v2_jobs.sh
-done_run "$NL" || echo "note: $NL (pace/v2_data.sh stage 3) is not finished: its whole-piece systems will be skipped until it is"
-folds() { for ((f = 0; f < K; f++)); do printf "%s" "${1}_fold$f"; [ $f -lt $((K - 1)) ] && printf ","; done; }
+  done_run() { grep -q '"phase": "done"' "outputs/runs/$1/status.json" 2>/dev/null; }   # as pace/v2_jobs.sh
+  done_run "$NL" || echo "note: $NL (pace/v2_data.sh stage 3) is not finished: its whole-piece systems will be skipped until it is"
+else
+  echo "the stage's first job waits for $AFTER"
+fi
+# the K fold runs joined by commas (the last test fails: return 0, or set -e would end the script)
+folds() { for ((f = 0; f < K; f++)); do printf "%s" "${1}_fold$f"; [ $f -lt $((K - 1)) ] && printf ","; done; return 0; }
 SETS="outputs/beat_this/bt_ft,outputs/beat_this/bt_ftm"
 TAGS="ft,ftm"
 ASSEMBLE="$TRAIN --assemble bt_ft --full bt_ft_full --fold-runs $(folds bt_ft) --pieces data/beat_this_ft/pieces.json && \

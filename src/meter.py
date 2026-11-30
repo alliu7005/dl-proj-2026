@@ -99,11 +99,30 @@ def written_tempo(gt: dict, t0: float = -np.inf, t1: float = np.inf) -> float:
     return math.log(qpm) if qpm else float("nan")
 
 
-def targets(beat_t: np.ndarray, gt: dict) -> dict:
+N_BAR_POS = 16      # the position-in-bar head: eighth notes from the bar line (0 .. 7.5 quarters)
+POS_TOL = 0.3       # eighths: a beat further than this from an eighth-note position has no target
+
+
+# Bar lengths the scores themselves write either way (the same music in 2/4 or 4/4, 2/2 for 4/4,
+# 6/8 or 12/8): ``targets(..., tolerant=True)`` and ``meter_loss(..., tolerant=True)`` do not punish
+# the other reading (train_meter.py --tolerant).
+TS_EQUIV = (("2/4", "4/4", "2/2"), ("6/8", "12/8"))
+
+
+def ts_class(ts: str) -> str:
+    """The time signature a bar-length-tolerant comparison sees (the first of its TS_EQUIV group)."""
+    for g in TS_EQUIV:
+        if ts in g:
+            return g[0]
+    return ts
+
+
+def targets(beat_t: np.ndarray, gt: dict, tolerant: bool = False) -> dict:
     """Per tracked beat: bar (1 / 0; -1 outside the annotated span), step (Q_STEPS index; -1 when
     the true length is no Q_STEPS value within STEP_TOL), ts (TS_CLASSES index of the nearest
-    annotated beat's bar; -1 outside); for the piece, tempo: its written tempo over these beats
-    (``written_tempo``, [1], nan when unknown)."""
+    annotated beat's bar; -1 outside), pos (eighth notes from the annotated bar line before it,
+    N_BAR_POS classes; -1 before the first bar line, outside, or off the eighth-note grid); for the
+    piece, tempo: its written tempo over these beats (``written_tempo``, [1], nan when unknown)."""
     k = len(beat_t)
     inside = (beat_t >= gt["t"][0] - MATCH_TOL) & (beat_t <= gt["t"][-1] + MATCH_TOL)
     bar = np.where(inside, 0, IGNORE)
@@ -123,8 +142,22 @@ def targets(beat_t: np.ndarray, gt: dict) -> dict:
     near = np.where(np.abs(gt["t"][prev] - beat_t) < np.abs(gt["t"][near] - beat_t), prev, near)
     ts = np.where(inside, gt["ts"][near], IGNORE)
     tempo = written_tempo(gt, float(beat_t[0]), float(beat_t[-1])) if k else float("nan")
+    bq = np.asarray(gt["q"], np.float64)[np.asarray(gt["down"], bool)]
+    pos = np.full(k, IGNORE)
+    if len(bq) and k:   # a beat within tolerance of the next bar line is that bar's 0
+        j = np.searchsorted(bq, q + POS_TOL / 2, side="right") - 1
+        e = (q - bq[np.clip(j, 0, None)]) * 2
+        r = np.round(e)
+        ok = inside & (j >= 0) & (np.abs(e - r) <= POS_TOL) & (r >= 0) & (r < N_BAR_POS)
+        pos = np.where(ok, r, IGNORE)
+    if tolerant and k and len(bq):   # the middle of a 4/4, 2/2 or 12/8 bar is a bar line in the 2/4 / 6/8 reading
+        jb = np.clip(np.searchsorted(bq, q + POS_TOL / 2, side="right") - 1, 0, None)
+        names = np.asarray(gt["ts_names"], object)[np.asarray(gt["down"], bool)]
+        half = np.array([float(bar_quarters(x)) / 2 if x in ("4/4", "2/2", "12/8") else np.nan for x in names])
+        mid = inside & (np.abs(q - bq[jb] - half[jb]) <= 0.1)
+        bar = np.where(mid, IGNORE, bar)
     return {"bar": bar.astype(np.int64), "step": step.astype(np.int64), "ts": ts.astype(np.int64),
-            "tempo": np.array([tempo], np.float32)}
+            "pos": pos.astype(np.int64), "tempo": np.array([tempo], np.float32)}
 
 
 def aligned_grids(times, bars, beats, ts_names, min_beats: int = 16) -> list[dict]:
@@ -238,9 +271,49 @@ def aux_features(beat_t: np.ndarray, aux) -> np.ndarray:
     return f
 
 
+REP_LAGS = (1, 2, 3, 4, 6, 8)      # beats back: the periods a bar (2, 3, 4 beats) or two bars repeat at
+N_REP_FEATURES = 2 * len(REP_LAGS) + 2
+N_FEATURE_COLUMNS = N_ALL_FEATURES + N_REP_FEATURES   # what beat_features returns: beat, aux, repetition
+
+
+def rep_features(f: np.ndarray) -> np.ndarray:
+    """[K, N_REP_FEATURES] from the beat features: how much the music repeats at each period, the cue
+    for how many beats a bar has (2/4 and 4/4 group the same beats; their bars repeat at 2 and 4
+    beats: autocorrelation / self-similarity in the meter-detection literature, Brown 1993; de Haas &
+    Volk 2016's inner metric analysis). Per beat: the cosine similarity of its pitch-class profile with
+    the beat REP_LAGS back, the same for where in the beat its notes start; then the pitch classes of
+    the 2 beats from here against the 2 before, and of the 4 from here against the 4 before (0
+    where the music is silent or the beats before do not exist)."""
+    k = len(f)
+    out = np.zeros((k, N_REP_FEATURES), np.float32)
+    if k < 2:
+        return out
+    chroma = f[:, 27:39].astype(np.float64)
+    phase = f[:, 5:5 + N_PHASE_BINS].astype(np.float64)
+
+    def cos(a, b):
+        na, nb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
+        ok = (na > 0) & (nb > 0)
+        r = np.zeros(len(a))
+        r[ok] = (a[ok] * b[ok]).sum(1) / (na[ok] * nb[ok])
+        return r
+    for i, lag in enumerate(REP_LAGS):
+        if lag < k:
+            out[lag:, i] = cos(chroma[lag:], chroma[:-lag])
+            out[lag:, len(REP_LAGS) + i] = cos(phase[lag:], phase[:-lag])
+    c = np.vstack([np.zeros((1, 12)), np.cumsum(chroma, 0)])
+    for i, w in enumerate((2, 4)):
+        if 2 * w <= k:
+            j = np.arange(w, k - w + 1)
+            ahead, back = c[j + w] - c[j], c[j] - c[j - w]
+            out[j, 2 * len(REP_LAGS) + i] = cos(ahead, back)
+    return out
+
+
 def beat_features(notes: np.ndarray, beat_t: np.ndarray, beat_d: np.ndarray, aux=None) -> np.ndarray:
-    """[K, N_ALL_FEATURES] for K tracked beats (the last N_AUX_FEATURES: ``aux_features`` of a
-    second tracker's beats ``aux``, zeros without one; a model reads the first n_features). ``notes``: [N, 4] pitch, onset, offset, velocity
+    """[K, N_FEATURE_COLUMNS] for K tracked beats: N_BEAT_FEATURES, then N_AUX_FEATURES (``aux_features`` of a
+    second tracker's beats ``aux``, zeros without one; a model reads the first n_features), then
+    N_REP_FEATURES (``rep_features``; a model with n_rep reads them too). ``notes``: [N, 4] pitch, onset, offset, velocity
     (load_performance's columns), ``beat_d``: the tracker's downbeat flags. Per beat (its interval
     = up to the next beat; the last one repeats the previous length):
       beat length (log2 s / 0.5), log ratio to the previous and next beat, tracker downbeat, 1
@@ -251,10 +324,10 @@ def beat_features(notes: np.ndarray, beat_t: np.ndarray, beat_d: np.ndarray, aux
         the previous one), lowest pitch of the beat's notes
       the beat's pitch-class profile (12, weighted by duration up to 2 s, summing to 1)"""
     k = len(beat_t)
-    f = np.zeros((k, N_ALL_FEATURES), np.float32)
+    f = np.zeros((k, N_FEATURE_COLUMNS), np.float32)
     if k == 0:
         return f
-    f[:, N_BEAT_FEATURES:] = aux_features(beat_t, aux)
+    f[:, N_BEAT_FEATURES:N_ALL_FEATURES] = aux_features(beat_t, aux)
     t = np.asarray(beat_t, np.float64)
     ln = np.diff(t)
     ln = np.concatenate([ln, ln[-1:]]) if k > 1 else np.array([0.5])
@@ -293,6 +366,7 @@ def beat_features(notes: np.ndarray, beat_t: np.ndarray, beat_d: np.ndarray, aux
             w = np.bincount(pitch[lo:hi] % 12, weights=np.minimum(dur[lo:hi], 2.0), minlength=12)
             f[j, 27:39] = w / max(w.sum(), 1e-9)  # (index 26 is unused: always 0, as before)
         prev_chroma = chroma
+    f[:, N_ALL_FEATURES:] = rep_features(f)
     return f
 
 
@@ -368,6 +442,7 @@ class DecodeConfig:
     mid_step_bar: float = math.log(1e-2)  # log-prob of a bar line falling between two tracked beats
     ts_weight: float = 1.0                # weight of the time-signature head's log-probs
     bar_weight: float = 1.0               # weight of the bar head's log-probs
+    pos_weight: float = 1.0               # weight of the position-in-bar head's log-probs (a model with one)
     # a prior on the written tempo each step implies (quarters per minute between two tracked beats):
     # log-normal, centred on the training scores' (median 122, log-mean 116 quarters per minute over
     # 756 ASAP performances, log-std 0.51). Off by default (weight 0); --tune --tempo-prior sets it.
@@ -415,13 +490,50 @@ class DecodeConfig:
     # (a slow ending, a half-time section) pulls against it: the tuning weighs that.
     piece_weight: float = 0.0
     piece_sigma: float = 0.25
+    # one meter per piece (consistent_meter), after decoding: 2/2 and 4/4 bars (the same bar) all written
+    # as the piece's more common one, and with one_meter > 0, 2/4 bars paired into 4/4 bars (or 4/4 bars
+    # split into 2/4 pairs) when the longer (shorter) reading holds at least that share of the piece's
+    # duple time. 0 (the default): the grid as decoded.
+    one_meter: float = 0.0
+    # a prior on the time signature (ts_logprior): ts_prior holds the log share of the written scores'
+    # beats in each of TS_CLASSES (the training sources' mean), added at every beat with
+    # ts_prior_weight, as the time-signature head is. The head's own belief can drift from the music
+    # the system is for (Aria-MIDI pretraining: 4/4 read as 12/8 on ASAP); this pulls it back towards
+    # the written scores' meters. 0 / () (the default): off; scripts/eval_meter.py --ts-prior sets it.
+    ts_prior_weight: float = 0.0
+    ts_prior: tuple = ()
 
     def to_dict(self):
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict | None):
-        return cls(**{k: float(v) for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+        out = {}
+        for k, v in (d or {}).items():
+            if k == "ts_prior":
+                out[k] = tuple(float(x) for x in v)
+            elif k in cls.__dataclass_fields__:
+                out[k] = float(v)
+        return cls(**out)
+
+
+def ts_logprior(sources: list, alpha: float = 1.0) -> tuple:
+    """The written scores' time signatures as log-probabilities over TS_CLASSES: in each source (a
+    list of performances with ``gt``), the share of its annotated beats in each class (beats outside
+    the classes left out, ``alpha`` added to every count), averaged over the sources that have any,
+    so a large source does not outweigh the others (the decoder is tuned on each source alike)."""
+    shares = []
+    for perfs in sources:
+        counts = np.zeros(len(TS_CLASSES))
+        for p in perfs:
+            ts = np.asarray(p["gt"]["ts"])
+            counts += np.bincount(ts[ts >= 0], minlength=len(TS_CLASSES))[:len(TS_CLASSES)]
+        if counts.sum() > 0:
+            shares.append((counts + alpha) / (counts + alpha).sum())
+    if not shares:
+        return ()
+    with np.errstate(divide="ignore"):   # alpha 0: a class no score has is -inf
+        return tuple(float(x) for x in np.log(np.mean(shares, axis=0)))
 
 
 def _states(ts_idx: tuple[int, ...]):
@@ -463,7 +575,7 @@ def _machine(ts_idx: tuple[int, ...]):
 
 
 def decode(logp_bar: np.ndarray, logp_step: np.ndarray, logp_ts: np.ndarray, cfg: DecodeConfig = DecodeConfig(),
-           ts_idx: tuple[int, ...] | None = None, return_steps: bool = False):
+           ts_idx: tuple[int, ...] | None = None, return_steps: bool = False, logp_pos: np.ndarray | None = None):
     """Most probable consistent (time signature, position in the bar) per tracked beat.
     logp_bar [K, 2] (no / yes), logp_step [K, len(Q_STEPS)], logp_ts [K, len(TS_CLASSES)].
     Beat k+1's position = beat k's + its step; reaching the bar length exactly starts a bar on beat
@@ -471,7 +583,9 @@ def decode(logp_bar: np.ndarray, logp_step: np.ndarray, logp_ts: np.ndarray, cfg
     (penalised: a tracker that missed the downbeat's beat). ``cfg`` weighs the bar and
     time-signature heads and sets the two penalties (tuned on validation by scripts/eval_meter.py
     --tune). ``return_steps``: also the Q_STEPS index chosen between each pair of beats (a step can
-    span more than a bar, which the states alone do not show: give both to ``grid_from_states``)."""
+    span more than a bar, which the states alone do not show: give both to ``grid_from_states``).
+    ``logp_pos`` [K, N_BAR_POS] (a model with a position-in-bar head): scored at each state's
+    eighth note (``pos_weight``; a state between eighths, a triplet, at the one below it - 1)."""
     ts_idx = tuple(range(len(TS_CLASSES))) if ts_idx is None else tuple(ts_idx)
     states, src, stp, mid, st_c, at0 = _machine(ts_idx)
     n, k = len(states), len(logp_bar)
@@ -479,8 +593,20 @@ def decode(logp_bar: np.ndarray, logp_step: np.ndarray, logp_ts: np.ndarray, cfg
     rows = np.arange(n)
     starts = np.nonzero(at0)[0]
 
+    if logp_pos is not None:
+        st_p = np.array([p for _, p in states])
+        st_e = np.minimum(st_p // (GRID // 2), N_BAR_POS - 1)
+        off_e = np.where(st_p % (GRID // 2) == 0, 0.0, -1.0)
+    # the time-signature prior (DecodeConfig.ts_prior), the same at every beat
+    prior = (cfg.ts_prior_weight * np.asarray(cfg.ts_prior, np.float64)[st_c]
+             if cfg.ts_prior_weight > 0 and len(cfg.ts_prior) == len(TS_CLASSES) else 0.0)
+
     def emit(j):
-        return cfg.bar_weight * np.where(at0, logp_bar[j, 1], logp_bar[j, 0]) + cfg.ts_weight * logp_ts[j, st_c]
+        e = (cfg.bar_weight * np.where(at0, logp_bar[j, 1], logp_bar[j, 0]) + cfg.ts_weight * logp_ts[j, st_c]
+             + prior)
+        if logp_pos is not None:
+            e = e + cfg.pos_weight * (logp_pos[j, st_e] + off_e)
+        return e
     score = emit(0)
     back = np.zeros((k, n), np.int64)
     back_step = np.zeros((k, n), np.int64)
@@ -732,7 +858,7 @@ def noisy_beats(noise, gt: dict, rng: np.random.Generator):
 
 
 def sample(perf: dict, rng: np.random.Generator, noise=None, chunk: int = 0, note_noise=None, augment=None,
-           aux_noise=None):
+           aux_noise=None, tolerant: bool = False):
     """One training / validation sample of a performance: its tracked beats (the real tracker's if
     it has them, else the annotated beats corrupted by ``noise``, a src/beats.py BeatNoise; exact
     without), their features and targets, cut to a random ``chunk`` of beats (0 = all).
@@ -762,7 +888,7 @@ def sample(perf: dict, rng: np.random.Generator, noise=None, chunk: int = 0, not
     if chunk and len(bt) > chunk:
         a = int(rng.integers(0, len(bt) - chunk + 1))
         bt, bd = bt[a:a + chunk], bd[a:a + chunk]
-    return beat_features(notes, bt, bd, aux), targets(bt, gt), bt, note_inputs(notes, bt)
+    return beat_features(notes, bt, bd, aux), targets(bt, gt, tolerant), bt, note_inputs(notes, bt)
 
 
 def collate(samples: list, device="cpu"):
@@ -778,7 +904,7 @@ def collate(samples: list, device="cpu"):
     nf = torch.zeros(b, m, N_NOTE_FEATURES)
     npitch = torch.zeros(b, m, dtype=torch.long)
     nbeat = torch.full((b, m), -1, dtype=torch.long)
-    tg = {h: torch.full((b, k), IGNORE, dtype=torch.long) for h in ("bar", "step", "ts")}
+    tg = {h: torch.full((b, k), IGNORE, dtype=torch.long) for h in ("bar", "step", "ts", "pos")}
     tg["tempo"] = torch.full((b,), float("nan"))
     for i, (f, t, _, (a, p, j)) in enumerate(samples):
         x[i, :len(f)] = torch.from_numpy(f)
@@ -787,8 +913,9 @@ def collate(samples: list, device="cpu"):
         npitch[i, :len(p)] = torch.from_numpy(p)
         nbeat[i, :len(j)] = torch.from_numpy(j)
         if t is not None:
-            for h in ("bar", "step", "ts"):
-                tg[h][i, :len(f)] = torch.from_numpy(t[h])
+            for h in ("bar", "step", "ts", "pos"):
+                if h in t:
+                    tg[h][i, :len(f)] = torch.from_numpy(t[h])
             if "tempo" in t:
                 tg["tempo"][i] = float(t["tempo"][0])
     notes = (nf.to(device), npitch.to(device), nbeat.to(device))
@@ -808,6 +935,8 @@ class MeterConfig:
     n_note_features: int = 0     # > 0: the note encoder over note_inputs (N_NOTE_FEATURES); 0 = none
     d_note: int = 64
     tempo_head: bool = False     # a piece-level head: this piece's written tempo (log quarters per minute)
+    n_pos: int = 0               # a position-in-bar head (N_BAR_POS classes), scored by the decoder; 0 = none
+    n_rep: int = 0               # the repetition features (rep_features, N_REP_FEATURES) read too; 0 = none
 
     def to_dict(self):
         return asdict(self)
@@ -844,11 +973,13 @@ def build_meter_model(cfg: dict):
                 self.pitch = nn.Embedding(128, c.d_note)
                 self.note_mlp = nn.Sequential(nn.GELU(), nn.Linear(c.d_note, c.d_note), nn.GELU(),
                                               nn.Linear(c.d_note, c.d_note))
-            self.inp = nn.Sequential(nn.Linear(c.n_features + extra, c.d_model), nn.LayerNorm(c.d_model),
+            self.inp = nn.Sequential(nn.Linear(c.n_features + c.n_rep + extra, c.d_model), nn.LayerNorm(c.d_model),
                                      nn.Dropout(c.dropout))
             self.layers = nn.ModuleList(EncoderLayer(enc) for _ in range(c.layers))
             self.norm = nn.LayerNorm(c.d_model)
             self.head = nn.Linear(c.d_model, 2 + c.n_steps + c.n_ts)
+            if c.n_pos:  # its own layer: a checkpoint without it (--init) loads, the head starts fresh
+                self.pos = nn.Linear(c.d_model, c.n_pos)
             if c.tempo_head:  # mean of the beats' states -> (log-qpm offset from the prior's centre, log std)
                 self.tempo = nn.Sequential(nn.Linear(c.d_model, c.d_model), nn.GELU(), nn.Linear(c.d_model, 2))
             dh = c.d_model // c.n_heads
@@ -872,7 +1003,8 @@ def build_meter_model(cfg: dict):
         def forward(self, x, mask, notes=None):
             pos = torch.arange(x.shape[1], device=x.device)[None].expand(x.shape[0], -1)
             cos, sin = rope_angles(pos, self.freq)
-            x = x[..., :c.n_features]
+            x = (torch.cat([x[..., :c.n_features], x[..., N_ALL_FEATURES:N_ALL_FEATURES + c.n_rep]], -1)
+                 if c.n_rep else x[..., :c.n_features])
             if c.n_note_features:
                 if notes is None:
                     raise ValueError("this meter model has a note encoder: pass the note inputs")
@@ -884,6 +1016,8 @@ def build_meter_model(cfg: dict):
             h = self.norm(h)
             o = self.head(h)
             out = {"bar": o[..., :2], "step": o[..., 2:2 + c.n_steps], "ts": o[..., 2 + c.n_steps:]}
+            if c.n_pos:
+                out["pos"] = self.pos(h)
             if c.tempo_head:
                 w = mask[..., None].to(h.dtype)
                 r = self.tempo((h * w).sum(1) / w.sum(1).clamp(min=1.0))
@@ -893,17 +1027,21 @@ def build_meter_model(cfg: dict):
     return MeterModel()
 
 
-def meter_loss(out: dict, tg: dict, tempo_weight: float = 1.0):
+def meter_loss(out: dict, tg: dict, tempo_weight: float = 1.0, tolerant: bool = False):
     """Cross-entropy of the three heads over the beats each has a target for; with a tempo head,
     plus ``tempo_weight`` x its Gaussian negative log-likelihood of the piece's written tempo (log
     quarters per minute) over the samples that have one."""
     import torch
     import torch.nn.functional as F
     total, parts = 0.0, {}
-    for k in ("bar", "step", "ts"):
+    for k in [h for h in ("bar", "step", "ts", "pos") if h in out and h in tg]:
         y = tg[k]
         m = y >= 0
-        loss = F.cross_entropy(out[k][m].float(), y[m]) if m.any() else out[k].sum() * 0.0
+        if k == "ts" and tolerant and m.any():   # any time signature of the target's TS_EQUIV group is right
+            lp = torch.log_softmax(out[k][m].float(), -1)
+            loss = -(torch.logsumexp(lp + _equiv_mask(lp.device)[y[m]], -1)).mean()
+        else:
+            loss = F.cross_entropy(out[k][m].float(), y[m]) if m.any() else out[k].sum() * 0.0
         parts[k] = float(loss.detach())
         total = total + loss
     if "tempo" in out and "tempo" in tg:
@@ -916,21 +1054,153 @@ def meter_loss(out: dict, tg: dict, tempo_weight: float = 1.0):
     return total, parts
 
 
+def _equiv_mask(device):
+    """[n_ts, n_ts]: 0 where two time signatures share a TS_EQUIV group (or are one), -inf elsewhere."""
+    import torch
+    n = len(TS_CLASSES)
+    m = torch.full((n, n), float("-inf"), device=device)
+    for a in range(n):
+        for b in range(n):
+            if ts_class(TS_CLASSES[a]) == ts_class(TS_CLASSES[b]):
+                m[a, b] = 0.0
+    return m
+
+
 def predict_logp(model, notes: np.ndarray, beat_t: np.ndarray, beat_d: np.ndarray, device="cpu",
                  aux=None) -> dict | None:
     """The model's per-beat log-probabilities {bar, step, ts} for a whole performance (None with
     fewer than 2 beats). ``aux``: a second tracker's (times, downbeats), for a model that reads
-    one (``uses_aux``)."""
+    one (``uses_aux``). A ``MeterEnsemble``: every member on every one of its views of the
+    performance (``view_of``), their probabilities averaged (``mean_logp``); a single model is
+    the one member and the one view (the performance as it is)."""
     import torch
     beat_t = np.asarray(beat_t, np.float64)
-    feats = beat_features(notes, beat_t, beat_d, aux)
-    if len(feats) < 2:
+    if len(beat_t) < 2:
         return None
-    model.eval()
+    members = list(getattr(model, "members", None) or [model])
+    views = tuple(getattr(model, "views", None) or (IDENTITY_VIEW,))
+    outs = []
     with torch.no_grad():
-        x, mask, nin, _ = collate([(feats, None, beat_t, note_inputs(notes, beat_t))], device)
-        out = model(x, mask, nin)
-        return logp_of(out)
+        for view in views:
+            vn, vt, va = view_of(notes, beat_t, aux, view)
+            feats = beat_features(vn, vt, beat_d, va)
+            x, mask, nin, _ = collate([(feats, None, vt, note_inputs(vn, vt))], device)
+            for m in members:
+                m.eval()
+                outs.append(logp_of(m(x, mask, nin)))
+    return outs[0] if len(outs) == 1 else mean_logp(outs)
+
+
+# ---------------------------------------------------------------------------------------------
+# ensembles: several meter models, and the same performance seen several ways (test-time views)
+# ---------------------------------------------------------------------------------------------
+# Meter models of one recipe differ a lot from seed to seed (third round: time-signature accuracy
+# 0.57-0.64 on PERiScoPe, up to 0.09 apart on the real test set; eighth round: up to ~0.9 MUSTER on
+# whole pieces), and a larger model overfits. Averaging the probabilities of several seeds is the
+# usual answer to that variance. A view is the performance transposed and stretched in time as the
+# training augmentation does (Augment), so the model's answers on it are as valid as on the input;
+# averaging over views is a cheaper ensemble of the same model.
+
+IDENTITY_VIEW = (0, 1.0)            # (semitones, time factor): the performance as it is
+TTA_VIEWS = ((0, 1.0), (-3, 1.0), (3, 1.0), (0, 0.9), (0, 1.1))
+ENSEMBLE_FILE = "ensemble.json"     # in a run folder in place of best.pt: the members and views
+
+
+def view_of(notes: np.ndarray, beat_t: np.ndarray, aux, view) -> tuple:
+    """(notes, beat times, aux) of the performance transposed by ``view[0]`` semitones (kept on the
+    keyboard, A0-C8: the shift is clipped as Augment does) and every time multiplied by
+    ``view[1]``; the identity view returns the inputs themselves. The beats stay the same beats in
+    the same order, so the model's per-beat outputs line up with the original's."""
+    k, s = int(view[0]), float(view[1])
+    if k == 0 and s == 1.0:
+        return notes, beat_t, aux
+    n = np.array(notes, np.float64, copy=True)
+    if len(n) and k:
+        k = min(max(k, int(21 - n[:, 0].min())), int(108 - n[:, 0].max()))
+        n[:, 0] += k
+    n[:, 1:3] *= s
+    a = None if aux is None else (np.asarray(aux[0], np.float64) * s, aux[1])
+    return n.astype(np.float32), np.asarray(beat_t, np.float64) * s, a
+
+
+def mean_logp(lps: list) -> dict:
+    """The log of the mean probability of every head over several ``logp_of`` outputs (a mixture
+    of the members and views); with a tempo head in all of them, the mixture's mean and std of
+    the piece's log written tempo."""
+    out = {}
+    for h in lps[0]:   # the heads every member has (a position-in-bar head only when all have one)
+        if h == "tempo" or any(h not in lp for lp in lps):
+            continue
+        a = np.stack([lp[h] for lp in lps])
+        m = a.max(0)
+        out[h] = m + np.log(np.exp(a - m).mean(0))
+    if all("tempo" in lp for lp in lps):
+        mu = np.array([lp["tempo"][0] for lp in lps], np.float64)
+        sd = np.array([lp["tempo"][1] for lp in lps], np.float64)
+        out["tempo"] = np.array([mu.mean(), math.sqrt(float((sd ** 2).mean() + mu.var()))])
+    return out
+
+
+class MeterEnsemble:
+    """Several meter models read together (``predict_logp``): ``members`` (built, loaded, in eval
+    mode), ``views`` ((semitones, time factor) pairs). ``cfg`` is the first member's: every member
+    must read the same evidence (all or none a second tracker: ``uses_aux``). Quacks like a model
+    where the pipeline and the scripts use one (.cfg, .eval(), .to(), .parameters())."""
+
+    def __init__(self, members: list, views=(IDENTITY_VIEW,), names=None):
+        if not members:
+            raise ValueError("an ensemble needs at least one member")
+        if len({uses_aux(m.cfg) for m in members}) > 1:
+            raise ValueError("the members do not read the same evidence (some read a second tracker)")
+        self.members = list(members)
+        self.views = tuple((int(k), float(s)) for k, s in views)
+        self.names = list(names or [])
+        self.cfg = members[0].cfg
+
+    def eval(self):
+        for m in self.members:
+            m.eval()
+        return self
+
+    def to(self, device):
+        self.members = [m.to(device) for m in self.members]
+        return self
+
+    def parameters(self):
+        for m in self.members:
+            yield from m.parameters()
+
+    @staticmethod
+    def spec(path) -> dict:
+        import json
+        from pathlib import Path
+        d = json.loads(Path(path).read_text())
+        if not d.get("members"):
+            raise ValueError(f"{path}: no members")
+        return d
+
+
+def load_meter(ckpt, device="cpu"):
+    """A meter model from its checkpoint, built and in eval mode; a run folder with an
+    ``ensemble.json`` and no checkpoint (scripts/make_ensemble.py) gives a ``MeterEnsemble``: its
+    members' checkpoints (paths relative to the runs folder, the ensemble folder's parent) and its
+    views."""
+    from pathlib import Path
+
+    import torch
+    ckpt = Path(ckpt)
+    ens = ckpt.parent / ENSEMBLE_FILE
+    if ens.exists() and not ckpt.exists():
+        spec = MeterEnsemble.spec(ens)
+        runs = ckpt.parent.parent
+        members = [load_meter(runs / p, device) for p in spec["members"]]
+        if any(isinstance(m, MeterEnsemble) for m in members):
+            raise ValueError(f"{ens}: a member is an ensemble itself (list its members instead)")
+        return MeterEnsemble(members, spec.get("views") or (IDENTITY_VIEW,), spec["members"])
+    ck = torch.load(ckpt, map_location=device, weights_only=False)
+    model = build_meter_model(ck["config"]).to(device)
+    model.load_state_dict(ck["model"])
+    return model.eval()
 
 
 def logp_of(out: dict, b: int = 0) -> dict:
@@ -1045,6 +1315,87 @@ def piece_tempo_logprior(beat_t: np.ndarray, ref: float | None, cfg: DecodeConfi
     return out
 
 
+def _bar_evidence(grid: dict, lp: dict | None):
+    """A function: bar line q -> the bar head's log-odds at the tracked beat on it (0 between beats)."""
+    if not lp or "bar" not in lp or not len(grid["q"]):
+        return lambda x: 0.0
+    q = np.asarray(grid["q"], np.float64)
+    odds = lp["bar"][:, 1] - lp["bar"][:, 0]
+
+    def ev(x):
+        j = int(np.searchsorted(q, x - 1e-6))
+        return float(odds[j]) if j < len(q) and abs(q[j] - x) < 1e-6 and j < len(odds) else 0.0
+    return ev
+
+
+def consistent_meter(grid: dict, lp: dict | None, share: float) -> dict:
+    """One meter where the decoder wrote two readings of the same music (DecodeConfig.one_meter):
+      * 2/2 and 4/4 (the same bar, another beat unit): every such bar becomes the more common one;
+      * with ``share`` > 0, 2/4 against 4/4 (two bars or one): when the 4/4-length bars hold at least
+        ``share`` of the piece's duple quarters, each run of 2/4 bars is paired into 4/4 bars, the
+        pairing (which bar starts a pair) the one whose bar lines the meter model's bar head finds
+        likelier (an odd run keeps one 2/4 bar); when the 2/4 bars hold that share, each 4/4-length bar
+        is split into two 2/4 bars.
+    Only bar lines and time signatures change: no beat moves, every note keeps its quarter position.
+    "meter_fixed" counts the bars changed."""
+    from collections import Counter
+    bars, bq = list(grid["bars"]), [float(x) for x in grid["bar_q"]]
+    if len(bars) < 2:
+        return dict(grid, meter_fixed=0)
+    before = list(zip(bq, bars))
+    w = Counter()
+    for b in bars:
+        w[b] += float(bar_quarters(b))
+    if w["2/2"] and w["4/4"]:
+        long_ts = "4/4" if w["4/4"] >= w["2/2"] else "2/2"
+        bars = [long_ts if b in ("2/2", "4/4") else b for b in bars]
+    else:
+        long_ts = "2/2" if w["2/2"] > w["4/4"] else "4/4"
+    long_w, short_w = w["4/4"] + w["2/2"], w["2/4"]
+    if share > 0 and long_w and short_w:
+        ev = _bar_evidence(grid, lp)
+        nb, nq = [], []
+        if long_w / (long_w + short_w) >= share:          # pair the 2/4 bars
+            i = 0
+            while i < len(bars):
+                if bars[i] != "2/4":
+                    nb.append(bars[i]); nq.append(bq[i]); i += 1
+                    continue
+                j = i
+                while j < len(bars) and bars[j] == "2/4" and (j == i or abs(bq[j] - bq[j - 1] - 2) < 1e-6):
+                    j += 1
+                run = list(range(i, j))
+                best = None
+                for phase in (0, 1):   # each pair scored by its bar line's evidence over the one it removes
+                    starts = sorted(set([run[0]] * (phase == 1 and len(run) > 1) + run[phase::2]))
+                    pairs = [r for r in starts if r + 1 < j and r + 1 not in starts]
+                    score = sum(ev(bq[r]) - ev(bq[r + 1]) for r in pairs)
+                    if best is None or score > best[0] + 1e-9:   # a tie keeps phase 0 (fewer lone 2/4 bars)
+                        best = (score, starts)
+                starts = best[1]
+                for r in starts:
+                    nxt = next((x for x in starts if x > r), j)
+                    nb.append(long_ts if nxt - r == 2 else "2/4")
+                    nq.append(bq[r])
+                i = j
+        elif short_w / (long_w + short_w) >= share:       # split the 4/4-length bars
+            for b, x in zip(bars, bq):
+                if b in ("4/4", "2/2"):
+                    nb += ["2/4", "2/4"]; nq += [x, x + 2.0]
+                else:
+                    nb.append(b); nq.append(x)
+        if nb:
+            bars, bq = nb, nq
+    q, t = np.asarray(grid["q"], np.float64), np.asarray(grid["t"], np.float64)
+    bqa = np.asarray(bq, np.float64)
+    bar_t = np.interp(bqa, q, t) if len(t) > 1 else np.zeros(len(bqa))
+    if len(t) > 1:
+        s0 = (t[1] - t[0]) / max(q[1] - q[0], 1e-6)
+        bar_t = np.where(bqa < q[0], t[0] + (bqa - q[0]) * s0, bar_t)
+    after = set(zip(bq, bars))
+    return dict(grid, bars=bars, bar_q=bqa, bar_t=bar_t, meter_fixed=len(set(before) ^ after) // 2 + abs(len(before) - len(after)))
+
+
 def grid_from_logp(beat_t: np.ndarray, lp: dict | None, cfg: DecodeConfig = DecodeConfig()) -> dict:
     """``predict_logp``'s output decoded into a grid (a single bar without it), with cfg's tempo
     prior added to the step head's log-probabilities when its weight is above 0 (and with
@@ -1054,15 +1405,16 @@ def grid_from_logp(beat_t: np.ndarray, lp: dict | None, cfg: DecodeConfig = Deco
     if lp is None:
         return grid_from_states(beat_t, [(0, 0)] * len(beat_t))
     step = lp["step"] + tempo_logprior(beat_t, cfg) if cfg.tempo_weight > 0 else lp["step"]
-    states, steps = decode(lp["bar"], step, lp["ts"], cfg, return_steps=True)
+    states, steps = decode(lp["bar"], step, lp["ts"], cfg, return_steps=True, logp_pos=lp.get("pos"))
     if (cfg.local_weight > 0 or cfg.piece_weight > 0) and len(beat_t) >= 4:
         first = grid_from_states(beat_t, states, steps)
         if cfg.local_weight > 0:
             step = step + local_tempo_logprior(beat_t, first["q"], cfg)
         if cfg.piece_weight > 0:
             step = step + piece_tempo_logprior(beat_t, piece_tempo_ref(beat_t, first["q"]), cfg)
-        states, steps = decode(lp["bar"], step, lp["ts"], cfg, return_steps=True)
-    return choose_level(grid_from_states(beat_t, states, steps), cfg, lp.get("tempo"))
+        states, steps = decode(lp["bar"], step, lp["ts"], cfg, return_steps=True, logp_pos=lp.get("pos"))
+    g = choose_level(grid_from_states(beat_t, states, steps), cfg, lp.get("tempo"))
+    return consistent_meter(g, lp, cfg.one_meter) if cfg.one_meter > 0 else g
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1206,7 +1558,15 @@ def grid_scores(grid: dict, gt: dict) -> dict:
             ts_ok += grid["bars"][j] == gt["ts_names"][k]
         n += 1
     r = level_ratio(grid, gt)
+    # the same with 2/4 = 4/4 = 2/2 and 6/8 = 12/8 (TS_EQUIV), and how often the decoded meter changes
+    eq = 0
+    for k in np.nonzero(gt["down"])[0]:
+        j = int(np.searchsorted(bar_t, gt["t"][k] + MATCH_TOL)) - 1
+        if 0 <= j < len(grid["bars"]):
+            eq += ts_class(grid["bars"][j]) == ts_class(gt["ts_names"][k])
+    changes = sum(a != b for a, b in zip(grid["bars"], grid["bars"][1:]))
     return {"beat_f": f_measure(gt["t"], bt), "downbeat_f": f_measure(downs, bt[bd]),
-            "ts_acc": ts_ok / max(n, 1),
+            "ts_acc": ts_ok / max(n, 1), "ts_acc_equiv": eq / max(n, 1),
+            "ts_changes_per_100_bars": 100.0 * changes / max(len(grid["bars"]), 1),
             # the note-value level (level_ratio): 1 right, 0 halved or doubled, nan when it cannot be told
             "level_ok": float(abs(math.log2(r)) <= LEVEL_TOL) if r and r > 0 else float("nan")}

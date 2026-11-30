@@ -95,7 +95,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.train import lower_priority, pick_device  # noqa: E402
 from scripts.train_model import learning_rate  # noqa: E402
 from src.beats import BeatNoise, f_measure, load_beats  # noqa: E402
-from src.meter import (N_ALL_FEATURES, N_BEAT_FEATURES, N_NOTE_FEATURES, Augment, DecodeConfig, MeterConfig,  # noqa: E402
+from src.meter import (N_ALL_FEATURES, N_BAR_POS, N_BEAT_FEATURES, N_NOTE_FEATURES, N_REP_FEATURES, Augment, DecodeConfig, MeterConfig,  # noqa: E402
                        build_meter_model, choose_level, collate, grid_from_logp, grid_scores, logp_of, meter_loss,
                        perf_key, sample)
 from src.pm2s_beats import weights_tag  # noqa: E402
@@ -188,8 +188,9 @@ class Stream(torch.utils.data.IterableDataset):
     """Endless training batches (collated on the CPU), each worker with its own random stream."""
 
     def __init__(self, perfs, w, noise, note_noise, batch, chunk, chunk_min, seed, augment=None, tracked_share=0.0,
-                 by_dataset=None, aux_noise=None):
+                 by_dataset=None, aux_noise=None, tolerant=False):
         self.perfs, self.w, self.noise, self.note_noise, self.augment = perfs, w, noise, note_noise, augment
+        self.tolerant = tolerant
         self.batch, self.chunk, self.chunk_min, self.seed = batch, chunk, chunk_min, seed
         self.tracked_share, self.by_dataset, self.aux_noise = tracked_share, by_dataset, aux_noise
 
@@ -201,7 +202,7 @@ class Stream(torch.utils.data.IterableDataset):
             idx = rng.choice(len(self.perfs), self.batch, p=self.w)
             drawn = [with_tracked(self.perfs[i], rng, self.tracked_share) for i in idx]
             yield collate([sample(p, rng, noise_for(p, self.noise, self.by_dataset), length, self.note_noise,
-                                  self.augment, self.aux_noise) for p in drawn])
+                                  self.augment, self.aux_noise, self.tolerant) for p in drawn])
 
 
 def noise_for(perf: dict, noise, by_dataset: dict | None):
@@ -310,6 +311,17 @@ def main(argv=None):
     ap.add_argument("--gangqinpu-share", type=float, default=0.5,
                     help="share of every batch drawn from Gangqinpu (0 = in proportion to its size, like the others)")
     ap.add_argument("--val-gangqinpu", type=int, default=150, help="Gangqinpu validation performances (fixed draw)")
+    ap.add_argument("--rep-features", action="store_true",
+                    help="also read how much the music repeats at 1-8 beats (src/meter.py rep_features): the cue for "
+                         "how many beats a bar has (2/4 against 4/4)")
+    ap.add_argument("--tolerant", action="store_true",
+                    help="bar-length-tolerant targets (src/meter.py TS_EQUIV): 2/4 = 4/4 = 2/2 and 6/8 = 12/8 for the "
+                         "time-signature head, the middle of a 4/4 bar not counted against a bar line there")
+    ap.add_argument("--synthetic", action=argparse.BooleanOptionalAction, default=False,
+                    help="also train on synthetic performances of written scores (scripts/build_synthetic_meter.py: "
+                         "meter/train_synthetic.pkl; src/synthetic.py)")
+    ap.add_argument("--synthetic-share", type=float, default=0.25,
+                    help="the share of every batch drawn from the synthetic performances (with --synthetic)")
     ap.add_argument("--beat-noise", default="configs/beat_noise.json",
                     help="the tracker's fitted errors the ground-truth beats get (configs/beat_noise_pm2s.json: PM2S)")
     ap.add_argument("--real-beats", choices=("tracked", "simulated"), default="tracked",
@@ -333,6 +345,8 @@ def main(argv=None):
     ap.add_argument("--tempo-head", action="store_true",
                     help="a piece-level head estimating the written tempo, for the note-value level (choose_level)")
     ap.add_argument("--tempo-loss", type=float, default=1.0, help="weight of the tempo head's loss")
+    ap.add_argument("--pos-head", action="store_true",
+                    help="a position-in-bar head (which eighth of the bar each beat is on), scored by the decoder")
     ap.add_argument("--init", default=None, help="start from this checkpoint's weights (a new head starts fresh)")
     ap.add_argument("--freeze-trunk", action="store_true",
                     help="train only the tempo head (needs --init and --tempo-head): the other heads stay the checkpoint's")
@@ -360,6 +374,12 @@ def main(argv=None):
         if not sources["gangqinpu"]:
             raise SystemExit(f"--gangqinpu: no {data / 'meter' / 'train_gangqinpu.pkl'} "
                              "(scripts/build_meter_data.py --gangqinpu <release> --gangqinpu-only)")
+    if args.synthetic:
+        sources["synthetic"] = load(data, "train_synthetic")
+        if not sources["synthetic"]:
+            raise SystemExit(f"--synthetic: no {data / 'meter' / 'train_synthetic.pkl'} (scripts/build_synthetic_meter.py)")
+        if not 0.0 < args.synthetic_share < 1.0 or args.synthetic_share + (args.gangqinpu_share if args.gangqinpu else 0) >= 1:
+            raise SystemExit("--synthetic-share must be in (0, 1), and with --gangqinpu-share below 1")
     if not 0.0 <= args.gangqinpu_share < 1.0:
         raise SystemExit("--gangqinpu-share must be in [0, 1)")
     excluded = {x for x in args.exclude_sources.split(",") if x}
@@ -426,7 +446,8 @@ def main(argv=None):
                       if args.beat_features == "all" else FIRST_FEATURES,
                       d_model=args.d_model, layers=args.layers, dropout=args.dropout,
                       n_heads=max(4, args.d_model // 32), ff=4 * args.d_model,
-                      n_note_features=N_NOTE_FEATURES if args.note_encoder else 0, d_note=args.d_note).to_dict()
+                      n_note_features=N_NOTE_FEATURES if args.note_encoder else 0, d_note=args.d_note,
+                      n_rep=N_REP_FEATURES if args.rep_features else 0).to_dict()
     if args.freeze_trunk and not (args.init and args.tempo_head):
         raise SystemExit("--freeze-trunk trains only the tempo head: give --init <checkpoint> and --tempo-head")
     if args.select != "meter" and not args.tempo_head:
@@ -436,6 +457,7 @@ def main(argv=None):
         init = torch.load(args.init, map_location=device, weights_only=False)
         cfg = dict(init["config"])
     cfg["tempo_head"] = bool(args.tempo_head or cfg.get("tempo_head", False))
+    cfg["n_pos"] = N_BAR_POS if args.pos_head else int(cfg.get("n_pos", 0))
     ck = None
     if args.resume and (run / "last.pt").exists():
         ck = torch.load(run / "last.pt", map_location=device, weights_only=False)
@@ -488,12 +510,14 @@ def main(argv=None):
         os.replace(st, run / "status.json")
 
     shares = {"gangqinpu": args.gangqinpu_share} if args.gangqinpu and args.gangqinpu_share > 0 else {}
+    if args.synthetic:   # never validated on: the selection stays on the real sources
+        shares["synthetic"] = args.synthetic_share
     stream = Stream(train, mixed_weights(sources, args.balance, shares, args.compound_weight), noise, note_noise,
                     args.batch, args.chunk,
                     args.chunk_min or max(args.chunk // 4, 2), args.seed * 100003 + step,
                     Augment() if args.augment else None,
                     tracked_share=args.tracked_share if (tracked_list or args.aux != "none") else 0.0,
-                    by_dataset=by_dataset, aux_noise=aux_noise)
+                    by_dataset=by_dataset, aux_noise=aux_noise, tolerant=args.tolerant)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=args.workers,
                                          prefetch_factor=4 if args.workers else None,
                                          persistent_workers=bool(args.workers))
@@ -509,7 +533,7 @@ def main(argv=None):
             for g in opt.param_groups:
                 g["lr"] = learning_rate(step, lr=args.lr, warmup=args.warmup, total_steps=args.steps,
                                         min_lr_frac=args.min_lr_frac)
-            loss, parts = meter_loss(model(x, mask, notes), tg, args.tempo_loss)
+            loss, parts = meter_loss(model(x, mask, notes), tg, args.tempo_loss, tolerant=args.tolerant)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)

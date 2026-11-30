@@ -1831,6 +1831,345 @@ simulated and real test conditions their mean is 0.645 (`lv`), 0.674 (`cw`), 0.6
   tracker itself (Beat This! fine-tuned on Gangqinpu's recordings, test pieces held out) and the
   piece-tempo prior tuned on real tracked beats.
 
+### v6 batch: Michael's rounds merged, the PM2S arm added (2026-11-29)
+
+`michael` (rounds 12-16) merged into `main`. Its largest result, round 9's `pm2s_hos` with
+`meter_v4_gq_pmhs` beating the release by 2.33 MUSTER on real ASAP and 0.33 on Gangqinpu (below), came
+after the v6 batch (pace/README.md 4al-4am) was designed around Beat This! alone. So the v6 stage 3 now
+measures PM2S too:
+- `meter_v6_pmhs`: round 9's `meter_v4_gq_pmhs` recipe on the v6 data (80k steps, as the other v6
+  meters), PM2S's beats of the v6 training data from `pm2s_hos` (`mpmtrack`);
+- whole pieces on PM2S's beats, ASAP and Gangqinpu: `nl_v6 + meter_v6_pmhs`, `nl_v6 + meter_v4_gq_pmhs`
+  (the new labeller alone) and `nl_gq_mc + meter_v4_gq_pmhs` (the release's labeller).
+
+The questions for the end of the batch: does the v6 data add to PM2S's gain (`meter_v6_pmhs` against
+`meter_v4_gq_pmhs`, `nl_v6` against `nl_gq_mc`), and does our fine-tuned Beat This! (`_btft`, `_btftm`)
+beat PM2S, not only the released Beat This!? If not, the demo's tracker becomes PM2S (the publish
+guard, `scripts/publish_model.py` DEMO_TRACKERS, and the demo's tracking change with it).
+
+The stages are queued behind each other (`AFTER=<Slurm dependency>` in pace/v2_data.sh and
+pace/v2_btft.sh, pace/README.md "Run order"). Writing the test for it found `STAGE=use` of
+pace/v2_btft.sh ending silently before it submitted anything: its `folds` helper returned the last
+test's failure and `set -e` stopped the script; fixed.
+
+### Articulation pilot: plan (2026-11-27)
+
+The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A
+penalty at decoding (below) is a prior; the cause is in training: the noise model varies played
+lengths by ~15% (log-normal, `offset_log_std` 0.15), while real playing is detached (30-60% of the
+written length), legato (held up to the next note) or held under the pedal, so the labeller never
+saw a written length far from the played one. `src/dataset.py articulate` plays a training window
+another way stretch by stretch (1.5-4 s) and hand by hand (below / from middle C): detached (x
+0.25-0.6, at least 30 ms) 40%, legato 30%, held (x 1.5-3) 10%, as played 20%; onsets, pitches,
+velocities and targets unchanged. `pace/v2_articulation.sh` (pace/README.md, 4ad): `nl_gq`'s recipe
+for 20k steps without and with it on half the windows. Go for the full recipe: rare written lengths
+down on whole pieces, MUSTER not worse beyond chance anywhere, window duration accuracy not down by
+more than 0.01.
+
+### Simpler rhythms: plan (2026-11-27)
+
+The Lemon demo's score (69 bars) had a rare rhythm (32nds, triplets, sextuplets, quintuplets) in 28
+bars, though 98% of its onsets were plain (beat, eighth, sixteenth). The written lengths were the
+main cause: 124 rare lengths, mostly left-hand off-beat eighths held for 1/6 of a beat (detached
+playing written as played, with rests) and runs written in 32nds. Its three non-4/4 bars (one 2/4,
+two 3/4) all came from the jump fix (`src/readable.py fix_jumps`): without it every bar is 4/4.
+- **A penalty in the labeller's choice** (`rhythm_complexity`: 0 for plain values, 1 for 32nds and
+  triplets, 1.5 for 64ths and triplet 16ths, 2 otherwise), times a weight, off each position-in-beat
+  and length logit: the idea of the simplicity priors in rhythm quantization (Cemgil, Desain &
+  Kappen 2000; the note-value priors of Nakamura et al.'s metrical HMMs). On Lemon, weight 2:
+  rare onsets 38 -> 11, rare lengths 124 -> 55. A labeller sure of a played length keeps it.
+- **Plain written lengths** (`simplify_lengths`): a rare length on a plain position becomes the gap to
+  its staff's next onset when that is a plain value up to a beat, else the nearest plain value
+  ending by it; notes on rare positions (real triplets) keep theirs. With the penalty: rare lengths
+  55 -> 36, bars with a rare rhythm 28 -> 8.
+- Both off by default; `pace/v2_simplicity.sh` (pace/README.md, 4ac) measures them, and the jump
+  fix, on whole pieces, with how often the reference scores themselves use a rare rhythm.
+
+### The rhythm prior pilot (2026-11-28)
+
+`pace/v2_rhythm.sh` (pace/README.md 4ag). The beat decoding takes one family of splits per beat but
+chooses each beat's on its own; with a rhythm prior it chooses them as a sequence (Viterbi), each
+beat's score per family plus `prior` x log P(family | the beat before), the prior counted on the
+training scores' labels. A lone triplet beat among straight ones then costs what the scores say;
+runs the labeller and the timing agree on survive. On Lemon (local, PM2S candidate, nl_gq, an
+illustrative hand-set prior, weight 4 timing): triplet notes 174 -> 148 -> 91 -> 30 at prior weight
+0 / 1 / 3 / 8, bars with a rare rhythm 62% -> 58% -> 54% -> 21% (seq2seq: 19%). How much the
+classical triplets cost is what the tuning (validation windows, ASAP and Gangqinpu) and the whole
+pieces decide.
+
+### Rounds 11-14 and round 9's PM2S: results, and the fifteenth round's plan (2026-11-28)
+
+**Results** (MUSTER; the release `v2_nl_gq_meter_v4_gq_d95_tidy` 12.79 real / 15.01 clean / 4.13
+Gangqinpu real / 4.52 Gangqinpu; differences paired over pieces, bold beyond chance):
+- **seq2seq with Gangqinpu** (`sf_c128_gq30`, round 12): 10.18 / 11.45 / 3.87 / 3.98: -3.8 / -3.7 on
+  Gangqinpu against the seq2seq before it, and below the release on every condition (**-2.61**,
+  **-3.56**, -0.26, **-0.53**). The system to beat.
+- **PM2S retrained stably + its meter model** (`meter_v4_gq_pmhs`, round 9, `_pm_rpm_hos`): **-2.33**
+  real, **-4.29** clean, **-0.33** / **-0.81** Gangqinpu: the largest v2 gain measured. Its beats on
+  the ASAP test inputs: beat F 0.77 against Beat This!'s 0.71 (real) and 0.58 (clean, rendered),
+  tempo-octave errors 0.12 against 0.33.
+- **Which beat errors cost** (`outputs/beat_errors/report.md`): the beats cost the release +2.4 on real
+  and +5.1 on clean given a perfect meter model; on real, the 6 of 24 performances Beat This! tracked
+  at double tempo cost 4.1 each (42% of the total) against 1.6 at the right level; on clean even
+  right-level tracking of the rendered MIDI misses ~40% of the beats. PM2S answers both.
+- **Meter ensembles** (round 11): `ens3t` **-0.90** real, level elsewhere. **Pretrained meters**
+  (round 14): `meter_v4_gq_ptr` **-0.96** real; the pretrained ensemble `ptr_ens3` -0.93 real, **-0.18**
+  / **-0.32** Gangqinpu; level with round 11's ensemble.
+- **Stretched bars shortened** (`_jf`): **-0.13** / **-0.05** / **-0.02** / **-0.03**: better everywhere.
+- **No gain:** the duration chooser (mixed), one meter + swing (level; kept as defaults for
+  readability), the refinement loop (-0.07 clean only), the timing check (`_tc`, **+0.45** real),
+  more pretraining data (150k files: no go), the labeller's pretraining (**+0.13** Gangqinpu),
+  articulation augmentation (no go).
+- **Simpler rhythms** (`_sp10`, `_sp20`, `_sl`): worse beyond chance almost everywhere (+0.3 to +1.2).
+  On ASAP v2 already writes fewer rare rhythms than the reference scores (16% of onsets against 20%
+  real): Lemon's are not typical. Kept as an option, off by default.
+
+**Fifteenth round** (`pace/v2_round15.sh`, pace/README.md 4af): the release candidate on PM2S's beats
+(`nl_gq + meter_v4_gq_pmhs`, tidy, d95, `_jf`; d80 for MIDI input), its meter from the Aria-MIDI
+pretraining (three seeds, ensembles, with and without `meter_v4_gq_pmhs`), seq2seq given PM2S's
+beats (`_spm`), and v2 on the new seq2seq's grid (`_s2g_sf_c128_gq30`), all against `sf_c128_gq30`.
+Part b (`pace/v2_round15b.sh`): the team's Hugging Face release on the same pieces, and the
+candidate with `model`'s beat decoding. On Lemon (local, 2026-11-28) the candidate's PM2S beats were
+one steady 74 BPM where Beat This! switched between 38 and 200 BPM; 95 bars of 4/4 (one 2/4) against the
+release's 69 with two 3/4; but more triplets (62% of bars with a rare rhythm), the labeller's.
+
+### Thirteenth round: results, and the fourteenth round's plan (2026-11-27)
+
+**Results** (`outputs/round13/report.md`; MUSTER, release 12.79 real / 15.01 clean / 4.13 Gangqinpu
+real / 4.52 Gangqinpu):
+- **A perfect meter model on the tracked beats** (`_og`): 11.41 / **14.04** / 4.00 / 3.90 (-1.4, -1.0
+  beyond chance, about 0 on Gangqinpu).
+- **The annotated beats and a perfect meter model** (`_ogt`): **8.98 / 8.97** / 3.76 / **3.29**: with
+  good beats v2 would be below seq2seq on ASAP (10.71 / 11.74) and far below it on pop. Most of what
+  v2 loses on ASAP is in the beats: ~2.4 of real's 3.8, ~5 of clean's 6 (clean: Beat This! on the
+  MIDI rendered to audio).
+- **The refinement loop** (`_rf`): -0.07 clean, nothing else. Dropped.
+- **The seq2seq system's grid** (`_s2g`): failed (an indexing bug in `score_grid`, fixed); rerun.
+- **Meter pretraining on Aria-MIDI (32k files, 30k steps):** the 12k pilot from it against from
+  scratch, (downbeat F + ts) / 2: real +0.041, PERiScoPe +0.033, Gangqinpu +0.009 / +0.008: **go**.
+  At 12k steps it matches or beats the 60k-step release on real ASAP (0.662 / 0.429 against 0.648 / 0.384).
+- **Round 11, meter scores:** every ensemble above the release on four of five test sets (real
+  ASAP: `ens3t` 0.660 / 0.412, `ens4` 0.655 / 0.427 against 0.648 / 0.384; clean ts 0.472 -> 0.553
+  with four models); PERiScoPe level. The release's seed is an average one.
+- **The duration chooser (round 12):** no gain (duration accuracy 0.866 -> 0.866 clean, 0.862 ->
+  0.860 real, 0.890 -> 0.882 PERiScoPe; on its selection set 0.877 against the labeller's 0.871).
+  The labeller already uses what its features measure. Shelved.
+
+**Fourteenth round** (`pace/v2_round14.sh`, pace/README.md 4ae), while the beat tracker is
+retrained on `model` (4z there): the pretrained meter's full recipe in three seeds and their
+ensemble; whether more pretraining data helps (~150k files); which beat errors cost the most (for
+both teams); the same pretraining for the labeller.
+
+### Thirteenth round: plan (2026-11-27)
+
+`pace/v2_round13.sh` (pace/README.md, 4ab). Round 12's changes are each worth tenths of a MUSTER
+point at most; the grid is where v2 loses (the labeller's onset F1 0.78-0.86 on the true grid,
+0.26-0.49 on the meter models'). Two questions first, then the longest bet:
+- **How much is a perfect grid worth on whole pieces?** `_og` gives the release a perfect meter
+  model on its own tracked beats where the ground truth reaches (`src/grid_sources.py`
+  spliced_logp; the model's log-probabilities elsewhere, e.g. outside Gangqinpu's reliable
+  stretches); `_ogt` the annotated beats as well. If `_og` is far below the release, meter work
+  pays; if not, the losses are elsewhere (transcription errors on real audio, the labeller).
+- **Can the seq2seq system supply a better grid now?** `_s2g`: its score of the same input aligned
+  to the performance (`fit_alignment`, the rank map refitted through matched pitches) and read as
+  v2's grid: its bars and time signatures, each quarter timed through the matched notes.
+- **`_rf`, the cheap form of one model deciding bar lines and notes together:** each note the
+  labeller writes on a bar line votes for the tracked beat it was played on; the votes go into the
+  meter model's bar log-probabilities, the grid is decoded again and the notes labelled on it.
+  The labeller reads the grid, so its votes mostly agree with it; its bar corrections (the delta
+  head) are where they can differ. Expected small; measured because it costs nothing.
+- **Pretraining the meter model on unlabelled MIDI** (Aria-MIDI, Bradshaw & Colton, ICLR 2025:
+  ~1.2M solo-piano transcriptions; its unique subset, 32,522 files): PM2S's beats of each file,
+  the meter model trained to rebuild 15% masked beats (spans of 1-4) from their neighbours, then
+  the pilot's 12k-step recipe from it against the same from scratch. Go for a full run: +0.01 on
+  (downbeat F + ts) / 2 over the real test sets, no set down by more than 0.02.
+
+### Twelfth round: plan (2026-11-27)
+
+`pace/v2_round12.sh` (pace/README.md, 4aa), from the pilot's and the headroom tests' results
+(`outputs/pilot/report.md`, `outputs/headroom/report.md`):
+- **Pilot verdicts.** Go:
+  - meter ensembles: 3 seeds averaged beat one seed by 0.49-0.71 MUSTER on real ASAP, beyond
+    chance, with the PM2S meters; level with the other two seeds;
+  - PM2S retrained with stable settings: validation 0.705 at 16k steps and still rising;
+  - d80: -0.15 clean, level elsewhere;
+  - one meter per piece: MUSTER level, time-signature changes ~0-1.6 per 100 bars;
+  - swing: level.
+
+  No go: TTA, synthetic performances, repetition features, bar-length-tolerant training (downbeat
+  F -0.13 on Gangqinpu), engraving stems (ASAP 56% -> 47% but Gangqinpu 10% -> 30%: `nl_gq` had
+  learned Gangqinpu's stems), and a per-piece choice between seq2seq and v2 (ceiling 0.06-0.43).
+  PKSpell halved ASAP's spelling error (it trained on ASAP) and Gangqinpu's went 1.5% -> 1.3%, with
+  MUSTER +0.01: kept as an option, off by default.
+- **Headroom.**
+  - Labeller: the right length in the dur head's top 2 for ~90% of notes, top 4 for ~95%
+    (likeliest ~80%). A perfect pick among the top 4 lifts the rendered duration accuracy
+    0.866 -> 0.971 (clean), 0.862 -> 0.969 (real), 0.890 -> 0.971 (PERiScoPe); note F1 barely moves.
+    Worth a learned chooser.
+  - Meter: the best alternative per piece lifts (downbeat F + ts) / 2 from 0.63 to 0.78 (clean),
+    0.52 to 0.65 (real), 0.85 to 0.93 (Gangqinpu), "double" the most frequent winner after the
+    decoded grid. That is the note-value level problem of round 5, where tempo / density priors,
+    the labeller's confidence and a learned tempo head all failed. Not built again.
+- **Built for it.**
+  - `src/dur_chooser.py`: an MLP scoring each of the top 4 lengths from the labeller's
+    log-probability and rank, the written gap to the next onset on the staff and on any staff,
+    the performed duration against the performed gap, where the length ends (beat, bar line,
+    past it), and the chord's agreement. Trained on the validation windows (none of them the
+    labeller's training data), performances split 85 / 15 (`scripts/train_dur_chooser.py`).
+    It changes only lengths the beat decoding left alone.
+  - `train_model.py --gangqinpu-share` for seq2seq, as the labeller's. seq2seq never saw
+    Gangqinpu: 7.69 MUSTER on pop against v2's 4.13.
+  - The new defaults in `src/release.py` (the demo and `audio_to_score.py`): one meter per piece
+    (`ONE_METER` 0.6) and swing on; 0.8 for MIDI input, 0.95 kept for recordings (by ear, leaving
+    real notes out of a recording's score was the problem). The chooser stays off
+    (`DUR_CHOOSER`) until the benchmark decides.
+
+### Headroom tests (2026-11-27)
+
+`pace/v2_headroom.sh` (pace/README.md, 4z) measures three proposed ideas before anyone builds them.
+- **A learned duration chooser.** Each note's written length is chosen from the surrounding notes
+  among the labeller's top candidates, after Nakamura, Yoshii & Dixon's note-value MRF. Written
+  lengths are MUSTER's largest error (offsets ~22-31% against onsets ~13-18% in the seventh round),
+  and the length rules so far have cost as often as helped. The ceiling: `nl_gq` with the best of
+  its top 2 / 4 lengths (and positions), rendered and scored on the true grid.
+- **Local meter repair.** A ranker over alternative grids where the decoder is unsure. The ceiling:
+  the best of the decoded grid and its alternatives (shifted bar lines, halved / doubled values,
+  each likely time signature, one meter per piece), per piece and per 8 bars.
+- **Not tested: training on two performances of one passage with an agreement loss.** Both
+  performances already share the same target score, and each is trained to it, so the extra loss
+  adds little supervision. Consistency training pays where one side has no labels.
+
+### Pilot, part 3: spelling, stems and swing (2026-11-27)
+
+`pace/v2_pilot3.sh` (pace/README.md, 4y). On the whole-piece benchmark v2 is level with Beyer &
+Dai on MUSTER but behind on score similarity: stems ~51% against 25%, spelling ~12% against 8.6%.
+The demo on public-domain pieces and a Lemon recording showed why.
+- **`_ps` PKSpell** (`src/pkspell.py`, vendored, MIT).
+  - Two GRUs over each note's pitch class and written length (in 4 classes per piece: an exact
+    1-D k-means, as their kmeans1d).
+  - v2 spelled from one key signature with no context, the key from a pitch-class profile.
+  - On 8 music21 corpus pieces with their spellings scrambled (7,848 notes): 97.5% right against
+    84.9%. Chopin's Mazurka op. 6 no. 2 comes out in its four sharps, not four flats (13.8% -> 83.8%).
+  - Its released model trained on ASAP's scores, our ASAP test pieces included, so Gangqinpu
+    is its honest test.
+- **`_eg` engraving** (`src/readable.py engrave_score`).
+  - The stem: down above the middle line, up below, down on it, the chord's farthest note
+    deciding; the notes shorter than the beat inside one beat share a direction.
+  - Measures with two voices keep `stem_voices`.
+  - The clef of each staff from its median pitch.
+- **`_sw` swing** (`src/swing.py`).
+  - Swung sixteenths: second notes at 1/3 and 5/6 dominating the straight ones, the other triplet
+    positions rare.
+  - The swing's leftovers: most sixteenths straight already, the rest at 1/3, 5/6 or late 32nds at
+    3/8 and 7/8, outnumbering the 32nds at 1/8 and 5/8 that real runs fill.
+  - Swung eighths: 2/3 off-beats.
+  - All written straight under a swing marking.
+  - Lemon (a recording): 130 notes, 78% -> 96% of the sheet's right-hand onsets in bars 2-7. Maple
+    Leaf Rag, the Chopin mazurka and a Bach chorale are untouched.
+- **Not run, and why:**
+  - **Pretraining on Aria-MIDI** (Bradshaw & Colton, ICLR 2025: 1.19M piano transcriptions,
+    CC BY-NC-SA). It has no beat or score labels, so it needs a self-supervised objective and a
+    pseudo-grid pipeline (PM2S beats, the meter model) before the labeller can read it: a
+    multi-day build. Decide after pilot B: if synthetic score data helps the meter model, more
+    data is the lever, and this is the next scale.
+  - **End-to-end audio-to-score** (Zeng et al., IJCAI 2024). Its code says it is not ready for
+    real use: 12-second clips at most, 5 bars.
+  - **The 2025 MIDI beat-tracking transformer** (Murgul & Heizmann): no code released. PM2S
+    retrained stably (pilot C) is the path for MIDI input.
+
+### Pilot, part 2: 2/4 against 4/4 (2026-11-27)
+
+`pace/v2_pilot2.sh` (pace/README.md, 4x). Most wrong bars are a bar length the scores themselves
+write either way (2/4 or 4/4, 2/2 for 4/4), and the demo mixes them within one piece. The demo on
+public-domain pieces, before: Maple Leaf Rag 46 bars of 2/4 and 19 of 4/4; Lemon (a recording)
+45 of 4/4 and 23 of 2/2.
+- **F: one meter per piece** (`src/meter.py consistent_meter`, `DecodeConfig.one_meter`), after
+  decoding:
+  - 2/2 and 4/4 (one bar, another beat unit) become the piece's more common one;
+  - when the 4/4-length bars hold at least the share, each run of 2/4 bars is paired into 4/4
+    bars. The pairing is the one whose kept bar lines the bar head favours over the ones removed;
+    an odd run keeps one 2/4 bar. When the 2/4 bars hold the share, the others are split.
+  - No beat moves.
+  - Locally at 0.5: Maple Leaf Rag became 84 bars of 2/4 (the score's 84), and Lemon 66 of 4/4.
+- **G: repetition features** (`rep_features`). Each beat's pitch-class and onset-phase
+  similarity with the beats 1, 2, 3, 4, 6 and 8 back, and the 2 and 4 beats ahead against those
+  before: the period a bar repeats at. Autocorrelation and self-similarity are the classic cues
+  for meter in symbolic music (Brown 1993; de Haas & Volk 2016, inner metric analysis), and
+  hypermeter models (Jiang et al. 2022) group bars by them. Old checkpoints are unaffected
+  (`MeterConfig.n_rep` 0).
+- **H: bar-length-tolerant training** (`--tolerant`, `TS_EQUIV`):
+  - the time-signature head's loss counts any time signature of the target's group (2/4, 4/4,
+    2/2; 6/8, 12/8) as right;
+  - a beat in the middle of a 4/4, 2/2 or 12/8 bar is not counted against a bar line there.
+  - Judged on `ts_acc_equiv`.
+
+### Pilot design: every idea at small scale (2026-11-26)
+
+`pace/v2_pilot.sh` (pace/README.md, 4w) runs before any full-scale run.
+- **A: ensembles, with no training.** The release's meter model on 5 views (`meter_v4_gq_tta`).
+  Round 7's three PM2S meter models (michael branch: `meter_v4_gq_pm`, `_pm_s1`, `_pm_g30`)
+  averaged (`meter_v4_gq_pm_ens3`).
+- **B: synthetic performances of written scores** (`src/synthetic.py`). PDMX's public-domain
+  MusicXML scores, rendered with a random tempo, rubato, timing noise, articulation and a mild
+  accent of random strength; the grid exact. More data was the meter model's largest gain so far
+  (sixth round), and synthetic performances can supply the meters the real data lacks. Pilot:
+  3,000 scores, meter_v4_gq's recipe for 12k steps without and with them (a quarter of every
+  batch).
+- **C: PM2S with the ninth round's stable optimisation.** 16k steps at two rates, to check that the
+  loss stays down before the 2 x 7.5 h full run.
+- **D: the deletion threshold at 0.8** on the release.
+- **E: choosing seq2seq or v2 per piece.** Its ceiling only. On round 7's scores (michael branch),
+  taking the better system on every performance gains 0.11 over seq2seq alone with v2's Beat This!
+  path, and 0.63 with its PM2S path (real recordings). On Gangqinpu, v2 leads by over 3 points. A
+  selector without the reference gets part of that at best.
+- **Considered and not run:**
+  - choosing between candidate grids by the labeller's confidence: the fifth round measured that
+    confidence on the level choice, and its best setting on validation was never to switch;
+  - a larger meter model: it overfit in the third round;
+  - training the labeller on the meter model's grids: its targets are the score, which a wrong
+    grid cannot express.
+
+### Eleventh round design: meter ensembles (2026-11-26)
+
+`pace/v2_ensemble.sh` (pace/README.md, 4v). The meter model is the bottleneck, and it is noisy:
+
+- **The grid decides.** The labeller's window onset F1 is 0.78-0.86 on the true grid and 0.26-0.49
+  on the meter models' grids. On the oracle grid (every meter head right on the same tracked beats)
+  it is 0.66-0.72. A different labeller barely moves it (eighth round: 0.498 for both on the same
+  grid), so the gap is the meter model's.
+- **One recipe, very different models.** Third round: three seeds of `meter_v3` at 0.57-0.64
+  time-signature accuracy on PERiScoPe, up to 0.09 apart on the real test set. Eighth round:
+  `meter_v3_s1_tp` +0.93 MUSTER against `meter_v3_tp` on clean whole pieces. The michael branch's
+  seventh round: `meter_v4_gq_pm`'s second seed -0.25 / -0.14 (real / clean). Most changes measured
+  are smaller than that.
+- **Bigger does not help.** `meter_v3_large` (14.2M parameters against 4.8M) overfit: worse on
+  every test set.
+- **What the errors are.** Most wrong bars are at the wrong note-value level or bar length (3/4 as
+  3/8, 2/2 as 2/4, 6/4 as 6/8, 2/4 as 4/4): choices that seeds disagree on.
+
+Variance across seeds with no gain from size is what averaging models removes. So the round:
+- **`meter_v4_gq_s1`, `meter_v4_gq_s2`:** the release's recipe, seeds 1 and 2. They show the
+  spread on today's system, and they are the ensemble's members.
+- **`src/meter.py` MeterEnsemble:** the members' probabilities averaged per beat and head (a
+  mixture: the log of the mean probability) before the consistent decoder.
+  - A view is the performance transposed or stretched in time, within the training augmentation's
+    range (`TTA_VIEWS`: as is, -3 / +3 semitones, x0.9 / x1.1). The beats stay the same beats, so
+    the outputs line up.
+  - Averaged probabilities are less peaked than one model's, so each ensemble gets its own
+    decoder, tuned on validation exactly as the release's (`--tune --tempo-prior`).
+- **Systems:** `meter_v4_gq_tta` (the release's model on 5 views: no training), `meter_v4_gq_ens3`
+  (3 seeds), `meter_v4_gq_ens3t` (3 seeds x 5 views), and `meter_v4_gq_ens4` when this account's
+  `meter_v4_gq` differs from the published one (a fourth member for free).
+- **Measured:** whole pieces with `nl_gq` at the release's settings on ASAP and Gangqinpu, paired
+  against `nl_gq` + `meter_v4_gq`. Also the deletion threshold at 0.8, on the release and on
+  `ens3t`: on the michael branch's seventh round it was -0.03 / -0.13, small but sure on both.
+- **The verdict** (`scripts/ensemble_report.py`), the project's rule for a change: better beyond
+  chance on a condition and worse on none.
+- **Cost:** an ensemble of n members x v views runs the meter model n x v times. It is 4.8M
+  parameters, run once per piece: well under a second per piece on a GPU, a few seconds on a CPU.
+- **The release.** An ensemble is not a single checkpoint, so `publish_model.py` does not publish
+  it. If one wins, the release format needs a meter slot with several members.
+
 ### Repo sweep, 2026-11-22: what was wrong, and what it touched
 
 The whole repository was reviewed for errors (four reviews in parallel, each finding reproduced

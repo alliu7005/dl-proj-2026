@@ -26,7 +26,7 @@
 #                          with both models finished and the meter model evaluated), with options
 #                          after a colon, comma-separated: tidy (--tidy), gl (--glissando), tc
 #                          (--timing-check), tb (--timing-beats), bd (--beat-decode), rd (--readable),
-#                          jf (--fix-jumps), tv (--two-voices),
+#                          jf (--fix-jumps), tv (--two-voices), ps (--pkspell), eg (--engraving), sw (--swing),
 #                          d<percent> (--delete-above,
 #                          e.g. d95), keepall (--delete-above 1), missing (--only-missing: what an
 #                          earlier job wrote is kept), pm (PM2S's beats on clean MIDI: --clean-beats
@@ -64,6 +64,23 @@
 #                          (src/meter.py local_tempo_logprior) tuned on validation and evaluated
 #   piecetempo <meter>     <meter>_pt: the same checkpoint with the decoder's piece-tempo prior
 #                          (src/meter.py piece_tempo_logprior) tuned on validation and evaluated
+#   onemeter <meter> <share> <new>
+#                          <new>: <meter>'s checkpoint and tuned decoder with one meter per piece
+#                          (src/meter.py consistent_meter: 2/2 = 4/4 as the piece's more common one,
+#                          2/4 paired into 4/4 or split when that reading holds <share> of the
+#                          piece's duple time), evaluated (+ gangqinpu_real)
+#   tsprior <meter>...     <meter>_tsp: the same checkpoint (or ensemble) and tuned decoder with the
+#                          time-signature prior (src/meter.py ts_logprior: the training scores'
+#                          meters) weighed in, its weight tuned on validation (eval_meter.py
+#                          --ts-prior) with the tracker noise <meter> was tuned with (TSP_NOISE
+#                          overrides: an ensemble's), evaluated; a PM2S_RUNS meter also with PM2S's
+#                          beats (PM2S_WEIGHTS / PM2S_TAG as for its own evaluation)
+#   ensemble <name> <none|tta> <member>...
+#                          <name>: the finished meter models read together, their probabilities
+#                          averaged before the decoder (scripts/make_ensemble.py; tta: each also on
+#                          4 more views of the performance, transposed and stretched), its decoder
+#                          tuned on validation (--tune --tempo-prior), evaluated, and on Gangqinpu's
+#                          real recordings (gangqinpu_real); never published (no single checkpoint)
 #   gqbase <meter>...      these finished meter models evaluated on the Gangqinpu test set too
 #                          (eval_meter.py --conditions gangqinpu, their own decoders), so the new
 #                          models trained with it have something to beat
@@ -75,7 +92,7 @@ NEW_NLS=${NEW_NLS-"nl_base_gn nl_base_gn_s1"}
 GRIDS_OLD=${GRIDS_OLD-"meter_v2_nonote"}
 GRIDS_REEVAL=${GRIDS_REEVAL-"meter_v2_nonote meter_v2 meter_v2_s1 meter_v2_asap meter_base"}
 MAX_HOURS=${MAX_HOURS:-7.5}
-PM2S_RUNS=${PM2S_RUNS-"meter_v4_gq_pm meter_v4_gq_pmho meter_v4_gq_pmhs"}   # meter runs trained for PM2S's beats (the trackers task tests them with PM2S)
+PM2S_RUNS=${PM2S_RUNS-"meter_v4_gq_pm meter_v4_gq_pmho meter_v4_gq_pmhs meter_v4_gq_pmhs_ptr meter_v4_gq_pmhs_ptr_s1 meter_v4_gq_pmhs_ptr_s2 meter_v4_gq_pmhs_ptr_ens3 meter_v4_gq_pmhs_ens4 meter_v6_pmhs"}   # meter runs trained for PM2S's beats (the trackers task tests them with PM2S)
 SEQ_MODES=${SEQ_MODES:-"oracle,none,guarded,meter"}
 SEQ_CONDITIONS=${SEQ_CONDITIONS:-"clean,synthetic,real,periscope"}
 EVAL_CONDITIONS=${EVAL_CONDITIONS:-"clean,synthetic,real,periscope,gangqinpu,gangqinpu_real"}   # labellers on meter grids
@@ -101,11 +118,42 @@ meter_flags() {
     meter_v4_gq) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
     meter_v4_gq_both) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --aux pm2s --aux-noise configs/beat_noise_pm2s.json" ;;
     meter_v4_gq_pm) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
+    # round 7 (pace/v2_round7.sh): meter_v4_gq_pm, the best v2 meter model on whole pieces, again with
+    # another seed (is its gain more than chance?) and with less Gangqinpu (its 81% 4/4 pulled the
+    # classical time signatures towards 4/4)
+    meter_v4_gq_pm_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 1" ;;
+    meter_v4_gq_pm_g30) echo "--gangqinpu --gangqinpu-share 0.3 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
+    #   meter_v4_gq_posh  meter_v4_gq + a position-in-bar head (which eighth of the bar each beat is on),
+    #                     scored by the decoder; opt in: RUNS="... meter_v4_gq_posh" bash pace/v2_gangqinpu.sh
+    meter_v4_gq_posh) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --pos-head" ;;
     # meter_v4_gq_pm for PM2S retrained without our test pieces (pace/v2_pm2s.sh: run with
     # PM2S_WEIGHTS / PM2S_TAG=ho set, so --tracked pm2s reads that PM2S's stored beats)
     meter_v4_gq_pmho) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_ho.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
     # and for PM2S retrained with stable optimisation (pace/v2_pm2s2.sh: PM2S_WEIGHTS / PM2S_TAG=hos)
     meter_v4_gq_pmhs) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
+    # pilot (pace/v2_pilot.sh): meter_v4_gq's recipe for 12k steps, without and with synthetic
+    # performances of written scores (scripts/build_synthetic_meter.py) as a quarter of every batch
+    meter_v4_gq_p12k) echo "--gangqinpu --gangqinpu-share 0.5 --steps 12000 --eval-every 2000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    # bar length (pace/v2_pilot2.sh): the repetition features (src/meter.py rep_features), and bar-length-tolerant targets
+    meter_v4_gq_rep_p12k) echo "--gangqinpu --gangqinpu-share 0.5 --rep-features --steps 12000 --eval-every 2000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    meter_v4_gq_tol_p12k) echo "--gangqinpu --gangqinpu-share 0.5 --tolerant --steps 12000 --eval-every 2000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    # meter_v4_gq_p12k's recipe from the masked-beat pretraining on Aria-MIDI (scripts/pretrain_meter.py)
+    # round 14: meter_v4_gq's full recipe from the Aria-MIDI pretraining, three seeds (an ensemble of them),
+    # and the pilot's 12k recipe from a pretraining on ~150k files (Aria-MIDI deduped) instead of 32k
+    meter_v4_gq_ptr) echo "--init outputs/runs/meter_pt/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    meter_v4_gq_ptr_s1) echo "--init outputs/runs/meter_pt/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --seed 1" ;;
+    meter_v4_gq_ptr_s2) echo "--init outputs/runs/meter_pt/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --seed 2" ;;
+    # round 15: meter_v4_gq_pmhs (for the stably retrained PM2S's beats, pace/v2_pm2s2.sh) from the
+    # Aria-MIDI pretraining, three seeds (an ensemble of them); run with PM2S_WEIGHTS / PM2S_TAG=hos
+    meter_v4_gq_pmhs_ptr) echo "--init outputs/runs/meter_pt/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
+    meter_v4_gq_pmhs_ptr_s1) echo "--init outputs/runs/meter_pt/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 1" ;;
+    meter_v4_gq_pmhs_ptr_s2) echo "--init outputs/runs/meter_pt/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 2" ;;
+    meter_v4_gq_pt150_p12k) echo "--init outputs/runs/meter_pt150/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 12000 --eval-every 2000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    meter_v4_gq_pt_p12k) echo "--init outputs/runs/meter_pt/best.pt --gangqinpu --gangqinpu-share 0.5 --steps 12000 --eval-every 2000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    meter_v4_gq_syn_p12k) echo "--gangqinpu --gangqinpu-share 0.5 --synthetic --synthetic-share 0.25 --steps 12000 --eval-every 2000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    # meter_v4_gq's recipe with other seeds (pace/v2_ensemble.sh: the seed spread, and members of an ensemble)
+    meter_v4_gq_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --seed 1" ;;
+    meter_v4_gq_s2) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --seed 2" ;;
     # meter_v4_gq trained longer (its best checkpoint was at 56,000 of its 60,000 steps)
     meter_v4_gql) echo "--gangqinpu --gangqinpu-share 0.5 --steps 100000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
     # Beat This! on renders of every training performance with no recording (pace/v2_render.sh,
@@ -130,6 +178,9 @@ meter_flags() {
     # fine-tuning, ftm the multi-task one (a time-signature head as well)
     meter_v6_ft) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this_ft,beat_this_render_ft --tracked-share 1 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
     meter_v6_ftm) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this_ftm,beat_this_render_ftm --tracked-share 1 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    # v6 data for PM2S's beats (the stably retrained pm2s_hos, run with PM2S_WEIGHTS / PM2S_TAG=hos): round 9's
+    # meter_v4_gq_pmhs recipe on the v6 data, 80k steps as the other v6 meters
+    meter_v6_pmhs) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
     meter_v6_noaria) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --exclude-sources aria_real" ;;
     meter_v6_ne) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --note-encoder" ;;
     # compound meters (6/8: the user's "unlasting"; pace/v2_compound.sh): meter_v4_gq's recipe with
@@ -151,11 +202,12 @@ meter_eval_flags() {  # how a finished meter run is tuned before its evaluation
     meter_v3_th) echo "--level --decode-from outputs/runs/meter_v3_tp/decode.json" ;;
     meter_v3_ft) echo "--tune --tempo-prior --level" ;;
     meter_v4_gq|meter_v4_gq_both|meter_v3_gqft|meter_v4_gql|meter_v5_lv|meter_v5_cw|meter_v5_lvcw) echo "--tune --tempo-prior" ;;   # as the release's meter_v3_tp
+    meter_v4_gq_posh|meter_v4_gq_s1|meter_v4_gq_s2|meter_v4_gq_p12k|meter_v4_gq_syn_p12k|meter_v4_gq_rep_p12k|meter_v4_gq_tol_p12k) echo "--tune --tempo-prior" ;;   # the same
     meter_v4_gq_rb|meter_v4_gq_rbm|meter_v4_gq_ft|meter_v6|meter_v6_s1|meter_v6_large|meter_v6_large_s1|meter_v6_ne|meter_v6_noaria|meter_v6_ft|meter_v6_ftm) echo "--tune --tempo-prior" ;;   # the same
     # its decoder tuned for the tracker it was trained for (tested with it by the trackers task)
-    meter_v4_gq_pm) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s.json" ;;
+    meter_v4_gq_pm|meter_v4_gq_pm_s1|meter_v4_gq_pm_g30) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s.json" ;;
     meter_v4_gq_pmho) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_ho.json" ;;
-    meter_v4_gq_pmhs) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
+    meter_v4_gq_pmhs|meter_v4_gq_pmhs_ptr|meter_v4_gq_pmhs_ptr_s1|meter_v4_gq_pmhs_ptr_s2|meter_v6_pmhs) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
     *) echo "--tune" ;;
   esac
 }
@@ -165,8 +217,17 @@ nl_flags() {
     nl_base_gn_s1) echo "--size base --grid-noise 0.8 --seed 1" ;;
     nl_base_gn_f1) echo "--size base --grid-noise 0.8 --select onset_f1" ;;
     nl_base_gn1_f1) echo "--size base --grid-noise 1.0 --select onset_f1" ;;
+    # round 7: nl_base_gn with PM2S's timing errors instead of Beat This!'s (the best v2 system reads
+    # PM2S's beats; matching the labeller's grid noise to the tracker was round 3's largest gain)
+    nl_base_gn_pm) echo "--size base --grid-noise 0.8 --beat-noise configs/beat_noise_pm2s.json" ;;
     # nl_base_gn's recipe with Gangqinpu's scores as half of the training windows (scripts/build_gangqinpu_windows.py)
     nl_gq) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5" ;;
+    # articulation pilot (pace/v2_articulation.sh): nl_gq's recipe for 20k steps, without and with half the
+    # training windows played with another articulation (src/dataset.py articulate)
+    nl_gq_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000" ;;
+    # round 14: nl_gq_p20k's recipe from the masked-note pretraining on Aria-MIDI (scripts/pretrain_labeller.py)
+    nl_gq_ptl_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --init outputs/runs/nl_pt/best.pt" ;;
+    nl_gq_art_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --articulation 0.5" ;;
     # nl_gq's recipe, the training notes whose written split the performance contradicts left out of
     # the loss (src/notelabels.py contradicted; scripts/audit_labels.py)
     nl_gq_mc) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --mask-contradicted" ;;
@@ -213,19 +274,30 @@ v2_flags() {  # the options after a v2 spec's colon -> system_scores.py flags
       rd) out="$out --readable" ;;
       jf) out="$out --fix-jumps" ;;
       tv) out="$out --two-voices" ;;
+      ps) out="$out --pkspell" ;;
+      eg) out="$out --engraving" ;;
+      sw) out="$out --swing" ;;
+      dc) out="$out --dur-chooser" ;;
+      og) out="$out --grid oracle" ;;
+      ogt) out="$out --grid oracle_beats" ;;
+      s2g) out="$out --grid seq2seq" ;;
+      s2gq) out="$out --grid seq2seq --grid-run sf_c128_gq30" ;;   # round 12's seq2seq with Gangqinpu
+      rf) out="$out --refine 1" ;;
+      sl) out="$out --simplify-lengths" ;;
+      sp[0-9]*) out="$out --simplicity $(awk "BEGIN{print ${o#sp} / 10}")" ;;
       keepall) out="$out --delete-above 1" ;;
       missing) out="$out --only-missing" ;;
       pm) out="$out --clean-beats pm2s" ;;
       rpm) out="$out --real-beats pm2s" ;;
       rsb) out="$out --real-beats synth" ;;
       d[0-9]*) out="$out --delete-above 0.${o#d}" ;;
-      *) echo "unknown v2 option $o (tidy, gl, tc, tb, bd, rd, jf, tv, d<percent>, keepall, missing, pm, rpm, rsb)" >&2; return 1 ;;
+      *) echo "unknown v2 option $o (tidy, gl, tc, tb, bd, rd, jf, tv, ps, eg, sw, dc, og, ogt, s2g, s2gq, rf, sl, sp<10x>, d<percent>, keepall, missing, pm, rpm, rsb)" >&2; return 1 ;;
     esac
   done
   echo "$out"
 }
 
-task=${1:?task: meters, labellers, grids, evals, systems, seq2seq, ablation, tempo, levelexp, refine, gqbase, trackers, beatdecode, localtempo, piecetempo}
+task=${1:?task: meters, labellers, grids, evals, systems, seq2seq, ablation, tempo, levelexp, refine, gqbase, trackers, beatdecode, localtempo, ensemble, onemeter, tsprior, piecetempo}
 shift
 case "$task" in
   meters)
@@ -297,6 +369,55 @@ case "$task" in
     for f in config.json status.json decode.json; do cp "outputs/runs/$m/$f" "outputs/runs/$pt/$f"; done
     python scripts/eval_meter.py --run "$pt" --piece-tempo || exit 1
     exit 0 ;;
+  tsprior)   # <meter>...: a copy <meter>_tsp (the same checkpoint) with the time-signature prior tuned, evaluated
+    ok=0
+    for m in "$@"; do
+      tp="${m}_tsp"
+      if [ ! -f "outputs/runs/$m/decode.json" ] || [ ! -f "outputs/runs/$m/eval_meter.json" ]; then
+        echo "$m: not tuned or not evaluated, skipped"; ok=1; continue
+      fi
+      mkdir -p "outputs/runs/$tp"
+      if [ -f "outputs/runs/$m/best.pt" ]; then ln -sf "../$m/best.pt" "outputs/runs/$tp/best.pt"; fi
+      for f in config.json status.json decode.json ensemble.json; do
+        if [ -f "outputs/runs/$m/$f" ]; then cp "outputs/runs/$m/$f" "outputs/runs/$tp/$f"; fi
+      done
+      noise=${TSP_NOISE:-$(meter_eval_flags "$m" | sed -n 's/.*--tune-noise \([^ ]*\).*/\1/p')}
+      python scripts/eval_meter.py --run "$tp" --ts-prior ${noise:+--tune-noise "$noise"} || { ok=1; continue; }
+      if in_list "$m" "$PM2S_RUNS"; then
+        python scripts/eval_meter.py --run "$tp" --tracker pm2s || ok=1
+      fi
+    done
+    exit $ok ;;
+  onemeter)   # <meter> <share> <new>: <new> = <meter>'s checkpoint and decoder with one meter per piece (consistent_meter), evaluated
+    m=${1:?onemeter <meter> <share> <new>}; sh=${2:?onemeter <meter> <share> <new>}; om=${3:?onemeter <meter> <share> <new>}
+    if ! done_run "$m" || [ ! -f "outputs/runs/$m/decode.json" ]; then echo "$m: not finished or not tuned"; exit 1; fi
+    mkdir -p "outputs/runs/$om"
+    ln -sf "../$m/best.pt" "outputs/runs/$om/best.pt"
+    for f in config.json status.json decode.json; do cp "outputs/runs/$m/$f" "outputs/runs/$om/$f"; done
+    python scripts/eval_meter.py --run "$om" --one-meter "$sh" || exit 1
+    python scripts/eval_meter.py --run "$om" --real-tracked --conditions gangqinpu || exit 1
+    exit 0 ;;
+  ensemble)   # <name> <none|tta> <member>...: an ensemble run (scripts/make_ensemble.py), its own decoder tuned, evaluated
+    e=${1:?ensemble <name> <none|tta> <member>...}; v=${2:?ensemble <name> <none|tta> <member>...}
+    shift 2
+    for m in "$@"; do
+      if ! done_run "$m" || [ ! -f "outputs/runs/$m/best.pt" ]; then echo "$e: member $m not finished, skipped"; exit 1; fi
+    done
+    python scripts/make_ensemble.py --name "$e" --views "$v" --members "$@" || exit 1
+    # ENS_KIND=pm2s: members trained for the released PM2S's beats (meter_v4_gq_pm...): tuned with its
+    # errors and tested with its beats, as meter_eval_flags / the trackers task do for them (ENS_NOISE:
+    # another PM2S's fitted errors, configs/beat_noise_pm2s_hos.json for the stably retrained one)
+    tune="--tune --tempo-prior"; [ "${ENS_KIND:-bt}" = pm2s ] && tune="$tune --tune-noise ${ENS_NOISE:-configs/beat_noise_pm2s.json}"
+    if [ ! -f "outputs/runs/$e/eval_meter.json" ] || [ ! -f "outputs/runs/$e/decode.json" ]; then
+      # shellcheck disable=SC2086
+      python scripts/eval_meter.py --run "$e" $tune || exit 1   # as its members (meter_eval_flags)
+    fi
+    if [ "${ENS_KIND:-bt}" = pm2s ]; then
+      python scripts/eval_meter.py --run "$e" --tracker pm2s || exit 1
+    else   # Beat This!'s real beats of Gangqinpu's test recordings (gangqinpu_real), as the trackers task does
+      python scripts/eval_meter.py --run "$e" --real-tracked --conditions gangqinpu || exit 1
+    fi
+    exit 0 ;;
   grids)
     ok=0
     for m in $GRIDS_REEVAL; do  # their tuned decoder (decode.json) kept
@@ -341,6 +462,9 @@ case "$task" in
         *:*:sb) r=${spec%%:*}; rest=${spec#*:}
                 seq_ready "$r" || { ok=1; continue; }
                 python scripts/system_scores.py --run "$r" --mode "${rest%%:*}" --midi-beats synth $SYS_ARGS || ok=1 ;;
+        *:*:spm) r=${spec%%:*}; rest=${spec#*:}   # PM2S's beats of the notes on every input (PM2S_WEIGHTS / PM2S_TAG)
+                 seq_ready "$r" || { ok=1; continue; }
+                 python scripts/system_scores.py --run "$r" --mode "${rest%%:*}" --seq-beats pm2s $SYS_ARGS || ok=1 ;;
         *:*) seq_ready "${spec%%:*}" || { ok=1; continue; }
              python scripts/system_scores.py --run "${spec%%:*}" --mode "${spec##*:}" $SYS_ARGS || ok=1 ;;
         *) echo "unknown system $spec"; ok=1 ;;

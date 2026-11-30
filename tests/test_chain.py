@@ -1,0 +1,162 @@
+"""Tests for queueing the v6 stages behind each other (AFTER=<Slurm dependency> in pace/v2_data.sh and
+pace/v2_btft.sh) and pace/v2_data.sh's PM2S arm, run with stand-ins for sbatch and squeue."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SBATCH = ('#!/bin/bash\nn=$(( $(cat "$SUBMITS.n" 2>/dev/null || echo 100) + 1 ))\n'
+          'echo $n > "$SUBMITS.n"\nprintf "%s\\t%s\\n" "$n" "$*" >> "$SUBMITS"\necho $n\n')
+
+
+def run(script: str, files: list, env: dict) -> tuple[subprocess.CompletedProcess, dict]:
+    """``script`` (pace/...) in a scratch repo holding ``files``; (the run, {job name: (id, sbatch args)})."""
+    from tests.batch_env import batch_env
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        (tmp / "pace").mkdir()
+        shutil.copy(ROOT / script, tmp / "pace")
+        for f in files:
+            (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / f).write_text("x")
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "sbatch").write_text(SBATCH)
+        (tmp / "bin" / "squeue").write_text("#!/bin/bash\nexit 0\n")
+        for b in ("sbatch", "squeue"):
+            (tmp / "bin" / b).chmod(0o755)
+        r = subprocess.run([shutil.which("bash"), "-c", f'export PATH="$PWD/bin:$PATH"; bash {script}'], cwd=tmp,
+                           env=batch_env(SUBMITS=str(tmp / "jobs.txt"), USER="me", **env),
+                           capture_output=True, text=True)
+        jobs = {}
+        if (tmp / "jobs.txt").exists():
+            for ln in (tmp / "jobs.txt").read_text().splitlines():
+                jid, cmd = ln.split("\t")
+                jobs[cmd.split("-J ")[1].split()[0]] = (jid, cmd)
+        return r, jobs
+
+
+def dep(cmd: str) -> str | None:
+    """The job's --dependency (None: waits for nothing)."""
+    for a in cmd.split():
+        if a.startswith("--dependency="):
+            return a.split("=", 1)[1]
+    return None
+
+
+DATA_FILES = ["data/raw/pianocore/metadata.parquet", "data/raw/pianocore/periscope/selection.parquet",
+              "data/processed/vocab.json", "data/processed/meter/train_gangqinpu.pkl", "data/raw/gangqinpu/x"]
+PM2S_FILES = ["outputs/runs/pm2s_hos/best.pt", "configs/beat_noise_pm2s_hos.json"]
+
+
+def test_data_train_after():
+    """STAGE=train with AFTER, before stage 2 has rebuilt the data: submitted all the same; only the
+    job that waited for nothing (mtests) waits for AFTER (and is killed if it never can); the rest keep
+    their own order; the PM2S arm runs with pm2s_hos and the scoring waits for both evaluations."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "train", "AFTER": "afterok:9001"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mtests", "mnl", "mnll", "mmeter", "mmeterl", "mresume", "meval",
+                          "mpmtrack", "mpm", "mpmres", "mpmeval", "mfinal"], list(jobs)
+    i = {k: v[0] for k, v in jobs.items()}
+    assert dep(jobs["mtests"][1]) == "afterok:9001" and "--kill-on-invalid-dep=yes" in jobs["mtests"][1]
+    for j in ("mnl", "mnll", "mmeter", "mmeterl", "mpmtrack"):
+        assert dep(jobs[j][1]) == f"afterok:{i['mtests']}", j
+    assert dep(jobs["mpm"][1]) == f"afterok:{i['mpmtrack']}"
+    assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']}"
+    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:{i['mresume']}"
+    assert dep(jobs["mfinal"][1]) == f"afterany:{i['meval']}:{i['mpmeval']}"
+    assert sum("9001" in c for _, c in jobs.values()) == 1
+    for j in ("mpmtrack", "mpm", "mpmres", "mpmeval"):
+        c = jobs[j][1]
+        assert "outputs/runs/pm2s_hos/best.pt" in c and "PM2S_TAG=hos" in c, j
+    assert "track_meter_data.py --trackers pm2s" in jobs["mpmtrack"][1]
+    assert "meters meter_v6_pmhs && bash pace/v2_jobs.sh trackers meter_v6_pmhs" in jobs["mpm"][1]
+    e = jobs["mpmeval"][1]
+    for spec in ("nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm", "nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm",
+                 "nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"):
+        assert e.count(spec) == 2, spec   # ASAP and Gangqinpu
+    assert "PM2S_WEIGHTS" not in jobs["meval"][1]   # the Beat This! systems keep the released tracker
+
+
+def test_data_train_without_pm2s_or_after():
+    """Without pm2s_hos the PM2S arm is left out (with a note) and the scoring waits for meval alone;
+    without AFTER and before stage 2, nothing is submitted."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    r, jobs = run("pace/v2_data.sh", DATA_FILES, {"STAGE": "train", "AFTER": "afterok:9001"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PM2S arm left out" in r.stdout
+    assert "mpm" not in jobs and len(jobs) == 8
+    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['meval'][0]}"
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "train"})
+    assert r.returncode == 1 and "stage 2 has not rebuilt the data" in r.stdout and not jobs
+
+
+BTFT_FILES = ["data/raw/soundfonts/a.sf2", "outputs/beat_this/bt_noasap/final.ckpt",
+              "data/processed/meter/train.pkl", "data/processed/meter/train_gangqinpu.pkl",
+              "data/processed/meter/train_periscope.pkl", "data/raw/asap_bd/metadata.csv",
+              "configs/beat_noise_bt_gangqinpu.json", "outputs/system_eval/manifest.json",
+              "outputs/system_eval_gangqinpu/manifest.json"]
+
+
+def test_btft_after():
+    """Each stage of pace/v2_btft.sh queued behind the one before it: the export behind the rebuild
+    (the finished base model kept), the ten fine-tunes behind the export, the use stage behind the
+    fine-tunes; only the jobs that waited for nothing take AFTER. Without AFTER the checks stay."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "train", "AFTER": "afterok:9002"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["btexport"] and dep(jobs["btexport"][1]) == "afterok:9002"
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "finetune", "AFTER": "afterok:9003"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["ftfull", "ft01", "ft23", "ftres", "ftmfull", "ftm01", "ftm23", "ftmres"], list(jobs)
+    for j in ("ftfull", "ft01", "ft23", "ftmfull", "ftm01", "ftm23"):
+        assert dep(jobs[j][1]) == "afterok:9003" and "--kill-on-invalid-dep=yes" in jobs[j][1], j
+    assert dep(jobs["ftres"][1]) == "afterany:" + ":".join(jobs[j][0] for j in ("ftfull", "ft01", "ft23"))
+    assert "--multitask" in jobs["ftmfull"][1] and "--multitask" not in jobs["ftfull"][1]
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "use", "AFTER": "afterany:1:2:3"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs)[0] == "btprep" and dep(jobs["btprep"][1]) == "afterany:1:2:3"
+    assert "--kill-on-invalid-dep" not in jobs["btprep"][1]
+    assert all(dep(c) != "afterany:1:2:3" for name, (_, c) in jobs.items() if name != "btprep")
+    assert dep(jobs["bttrack0"][1]) == f"afterok:{jobs['btprep'][0]}"
+    # without AFTER: each stage still refuses to start before the one it needs
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "train"})
+    assert r.returncode == 1 and "not built yet" in r.stdout and not jobs
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES + ["data/processed_pre_v6/x"], {"STAGE": "finetune"})
+    assert r.returncode == 1 and "pieces.json" in r.stdout and not jobs
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES + ["data/processed_pre_v6/x"], {"STAGE": "use"})
+    assert r.returncode == 1 and "stage 2 (finetune) first" in r.stdout and not jobs
+
+
+def test_meter_recipe():
+    """meter_v6_pmhs: round 9's PM2S recipe on the v6 data, tuned with PM2S's errors, tested with its beats."""
+    j = (ROOT / "pace" / "v2_jobs.sh").read_text(encoding="utf-8")
+    line = next(ln for ln in j.splitlines() if ln.strip().startswith("meter_v6_pmhs)"))
+    for flag in ("--tracked pm2s", "--beat-noise configs/beat_noise_pm2s_hos.json", "--steps 80000", "--gangqinpu-share 0.5"):
+        assert flag in line, flag
+    tune = next(ln for ln in j.splitlines() if "meter_v6_pmhs)" in ln and "--tune" in ln)
+    assert "--tune-noise configs/beat_noise_pm2s_hos.json" in tune
+    runs = next(ln for ln in j.splitlines() if ln.startswith("PM2S_RUNS="))
+    assert " meter_v6_pmhs" in runs
+
+
+def main():
+    tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
+    for t in tests:
+        t()
+        print(f"  ok  {t.__name__}")
+    print(f"{len(tests)} tests passed")
+
+
+if __name__ == "__main__":
+    main()

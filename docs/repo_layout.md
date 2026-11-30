@@ -75,6 +75,32 @@ scripts/fetch_gangqinpu.py       v2: download the Gangqinpu release's Parquet (g
 scripts/compare_beats.py         PM2S against Beat This! on the whole-piece test inputs, scored against the ASAP beat annotations
 scripts/fit_pm2s_noise.py        PM2S's beat-tracking errors fitted on Gangqinpu -> configs/beat_noise_pm2s.json (training a meter model for PM2S)
 scripts/train_pm2s.py            PM2S's beat model retrained from scratch on our training splits only (pm2s_ho; PM2S_WEIGHTS / PM2S_TAG use it); --betas/--eps/--clip/--schedule cosine/--warmup: the stable settings
+src/pkspell.py                   PKSpell (Foscarin et al., ISMIR 2021, MIT; vendored): key signature and every note's spelling from pitch classes and written lengths (respell a music21 score)
+src/swing.py                     swung pairs written straight under a swing marking (the labelled notes, before rendering)
+src/grid_sources.py              other sources of v2's grid: a perfect meter model where the ground truth reaches, the annotated beats, the seq2seq system's score aligned to the performance; the labeller's bar lines fed back to the decoder
+src/dur_chooser.py               each written length chosen among the labeller's top 4 from the notes placed around it (a small MLP over candidate features)
+src/synthetic.py                 v2: synthetic performances of written scores for the meter model (tempo, rubato, timing, articulation, velocity; exact grids)
+scripts/fetch_pdmx.py            PDMX's public-domain MusicXML scores from Zenodo -> data/raw/pdmx/mxl (resumable; login node)
+scripts/build_synthetic_meter.py v2: piano scores rendered (src/synthetic.py) -> data/processed/meter/{train,val}_synthetic.pkl + synthetic_report.json
+scripts/postprocess_scores.py    PKSpell (_ps) and / or the engraving rules (_eg) on a system's scores as written already: a new system folder
+scripts/train_dur_chooser.py     the duration chooser for a labeller: trained on the validation windows, measured on the test windows -> outputs/runs/<labeller>/dur_chooser.pt, dur_chooser.json
+scripts/articulation_report.py   the articulation pilot: window duration accuracy, rare rhythms, MUSTER -> outputs/articulation
+scripts/simplicity_report.py     simpler rhythms: rare rhythms against the reference scores, MUSTER, duration error -> outputs/simplicity
+scripts/round14_report.py        the fourteenth round's report: pretrained meters and ensembles, more pretraining data, a pretrained labeller -> outputs/round14
+scripts/round15_report.py        the fifteenth round's report: the candidate on PM2S's beats, its pretrained meters, seq2seq with PM2S, v2 on seq2seq's grid -> outputs/round15
+scripts/fit_rhythm_prior.py      the rhythm prior of the beat decoding: beat families and their transitions from the training scores -> outputs/rhythm_prior
+scripts/rhythm_report.py         the rhythm prior pilot's report -> outputs/rhythm
+scripts/pretrain_labeller.py     masked-note pretraining of the labeller's encoder on unlabelled MIDI -> outputs/runs/nl_pt (train_labeller.py --init)
+scripts/beat_errors.py           which beat-tracking errors cost v2 the most (missed, extra, off-beat, level) -> outputs/beat_errors
+scripts/round13_report.py        the thirteenth round's report: the grid's worth, meter pretraining -> outputs/round13
+scripts/fetch_aria_midi.py       Aria-MIDI (CC-BY-NC-SA): one subset's MIDI files streamed from Hugging Face -> data/raw/aria_midi
+scripts/pretrain_meter.py        masked-beat pretraining of the meter model on unlabelled MIDI (PM2S beats) -> outputs/runs/meter_pt
+scripts/round12_report.py        the twelfth round's report: the chooser, the new defaults, seq2seq with Gangqinpu -> outputs/round12
+scripts/headroom.py              the ceiling of an idea before it is built: the labeller's top-k oracle (a duration / position chooser), the meter's best of alternative grids (local repair) -> outputs/headroom
+scripts/pilot_report.py          the pilot's report: each idea at small scale with a go / no go -> outputs/pilot/report.md
+scripts/make_ensemble.py         v2: a meter run that is several meter models (and / or views of the performance) averaged before the decoder (src/meter.py MeterEnsemble)
+scripts/install_run.py           a run published to the model repo installed as a finished run under outputs/runs (a model trained on another account)
+scripts/ensemble_report.py       the eleventh round's report: seeds and ensembles on the meter scores and whole pieces, paired against the release -> outputs/round11/report.md
 scripts/pick_run.py              the best of several finished runs by their own validation score, linked under one name (chosen.json)
 scripts/fetch_gangqinpu_audio.py Gangqinpu's recordings from the URLs the release lists (politely, resumable; for Beat This! on real audio)
 scripts/build_gangqinpu_windows.py v2: Gangqinpu's written scores as labeller / seq2seq windows -> data/processed/{train,val,test}_gangqinpu (+ report.json)
@@ -108,15 +134,28 @@ pace/v2_gangqinpu.sh             v2 sixth round: meter models trained with Gangq
 pace/v2_pm2s.sh                  v2 seventh round: PM2S retrained without our test pieces, its beats on whole pieces, a meter model for it
 pace/v2_compound.sh              v2 eleventh round: the tracker's level per stretch fitted and replayed, compound meters weighted; meter_v5_lv / _cw / _lvcw trained, evaluated, on whole pieces (6 jobs)
 pace/v2_tempo.sh                 v2 tenth round, second follow-up: the meter decoder's piece-tempo prior tuned (meter_v4_gq_pt) and measured, the two-voice writer (_tv) (5 jobs)
+pace/v2_pilot.sh                 v2 pilot: ensembles of trained models, synthetic data (12k steps), stable PM2S (16k steps), d80, per-piece choice: go / no go (8 jobs)
+pace/v2_articulation.sh          articulation pilot: nl_gq's recipe 20k steps without / with the articulation augmentation (5 jobs)
+pace/v2_simplicity.sh            simpler rhythms: the complexity penalty, plain lengths, the jump fix, on whole pieces (4 jobs)
+pace/v2_round14.sh               fourteenth round: pretrained meters (full, ensembled), more pretraining data, beat errors, a pretrained labeller (19 jobs)
+pace/v2_round15.sh               fifteenth round: the release candidate on PM2S's beats, its meter pretrained, seq2seq with PM2S, v2 on seq2seq's grid (12 jobs)
+pace/v2_round15b.sh              round 15, part b: the team's Hugging Face release and the candidate with beat decoding on our test pieces (5 jobs)
+pace/v2_rhythm.sh                the rhythm prior pilot: fit, tune with and without, whole pieces (6 jobs)
+pace/v2_round13.sh               thirteenth round: the grid's worth (_og, _ogt, _s2g, _rf) and meter pretraining on Aria-MIDI
+pace/v2_round12.sh               twelfth round: round 11, the duration chooser and new defaults, seq2seq with Gangqinpu, round 9, one stage after another
+pace/v2_headroom.sh              headroom tests: the labeller's top-k oracle and the meter's alternatives oracle (4 jobs)
+pace/v2_pilot3.sh                v2 pilot part 3: PKSpell, engraving (clefs, stems), swing on the whole-piece benchmark (4 jobs)
+pace/v2_pilot2.sh                v2 pilot part 2: 2/4 against 4/4: one meter per piece (no training), repetition features, tolerant training (12k steps) (6 jobs)
+pace/v2_ensemble.sh              v2 eleventh round: two more meter_v4_gq seeds, meter ensembles (seeds, test-time views), whole pieces against the release (7 jobs)
 pace/v2_decode2.sh               v2 tenth round follow-up: each correction rule added to the models alone (nl_gq, nl_gq_mc), the rule verdict published (4 jobs)
 pace/v2_decode.sh                v2 tenth round: beat decoding tuned, the label audit, nl_gq_mc (contradicted labels masked), meter_v4_gq_lt (local tempo), every rule on whole pieces (8 jobs)
 pace/v2_timing.sh                the timing check on whole pieces, ASAP and Gangqinpu (3 jobs; pace/v2_pm2s2.sh measures it too)
 pace/v2_pm2s2.sh                 v2 ninth round: PM2S retrained with stable optimisation (two learning rates, the better picked), its meter model, MIDI input on ASAP and Gangqinpu
 pace/v2_gqlabel.sh               v2 eighth round: the labeller trained with Gangqinpu's scores, whole pieces on Gangqinpu's test split, meter_v4_gq longer, the meter model's second seed
-pace/v2_render.sh                Beat This! (released) on renders of every training performance; meter models on those beats (4x)
-pace/v2_data.sh                  the v6 data (more PERiScoPe, ATEPP / GiantMIDI-Piano re-transcribed, Aria-MIDI's new works, all Gangqinpu recordings) and the v6 models (4y)
-pace/V6_RUNBOOK.md               exactly what to run on PACE for 4y-4z, in order, with a check after each step
-pace/v2_btft.sh                  our Beat This!: from scratch without ASAP, fine-tuned plain and multi-task, cross-fitted; meter_v6_ft / _ftm (4z)
+pace/v2_render.sh                Beat This! (released) on renders of every training performance; meter models on those beats (4ak)
+pace/v2_data.sh                  the v6 data (more PERiScoPe, ATEPP / GiantMIDI-Piano re-transcribed, Aria-MIDI's new works, all Gangqinpu recordings) and the v6 models (4al)
+pace/V6_RUNBOOK.md               exactly what to run on PACE for 4al-4am, in order, with a check after each step
+pace/v2_btft.sh                  our Beat This!: from scratch without ASAP, fine-tuned plain and multi-task, cross-fitted; meter_v6_ft / _ftm (4am)
 tests/test_scoreformer.py        model checks + chained prompts == training prompts
 tests/test_decoding.py           chained / guarded / meter / time-signature search with a stand-in model
 tests/test_pipeline.py           demo pipeline end to end: windowing, every mode, output budget, banned tokens
@@ -136,6 +175,19 @@ tests/test_readable.py           the readability rules: jumps (and what is no ju
 tests/test_check_env.py          scripts/check_env.py: blocked / missing / failed, the Code Integrity log's paths
 tests/test_beat_levels.py        the tracker's levels: found, fitted, replayed by meter kind, old configs unchanged, compound weighting, the report, pace/v2_compound.sh
 tests/test_piece_tempo.py        the piece-tempo prior: its reference and term, a stretch at double speed fixed, its tuning, the jobs' task, pace/v2_tempo.sh
+tests/test_chain.py              the v6 stages queued behind each other (AFTER), pace/v2_data.sh's PM2S arm, meter_v6_pmhs's recipe
+tests/test_synthetic.py          synthetic performances: rendering a written score, the build script, the PDMX unpacking, pace/v2_pilot.sh
+tests/test_articulation.py       the articulation augmentation, its flag and recipes, pace/v2_articulation.sh
+tests/test_simplicity.py         rhythm complexity, the penalty, plain lengths, the report's counts, pace/v2_simplicity.sh
+tests/test_round14.py            the labeller's pretraining and --init, joined meter stores, beat errors, the recipes, the report, pace/v2_round14.sh
+tests/test_round15.py            the PM2S meters' recipes, the systems' names (_spm, _s2g_<run>), the report, pace/v2_round15.sh
+tests/test_rhythm_prior.py       the sequential beat decoding, the prior's counts, the tuner's settings, the report, pace/v2_rhythm.sh
+tests/test_grid_sources.py       grid sources, the refinement loop, their systems, meter pretraining, pace/v2_round13.sh
+tests/test_dur_chooser.py        the duration chooser's features, training, use in placed_notes and V2Pipeline, the _dc system, the new defaults, pace/v2_round12.sh
+tests/test_headroom.py           headroom tests: the top-k oracle, the alternative grids and their per-stretch scores, pace/v2_headroom.sh
+tests/test_score_rules.py        PKSpell (exact 1-D k-means, respelling), engraving, swing, their system options, postprocess_scores.py, pace/v2_pilot3.sh
+tests/test_bar_length.py         2/4 against 4/4: consistent_meter, rep_features, tolerant targets / loss, the new grid scores, pace/v2_pilot2.sh
+tests/test_ensemble.py           meter ensembles: views, the probability mixture, ensemble runs loading like trained ones, make_ensemble.py, pace/v2_ensemble.sh
 tests/test_rule_verdict.py       the rule verdict: its decisions, publishing it, the demo following it, pace/v2_decode2.sh
 tests/test_beat_decode.py        the beat decoding, its tuner, the contradicted-label audit and mask, the local tempo term, the switches, pace/v2_decode.sh
 tests/test_timing.py             the timing check: moved / kept notes, meters, lengths, whole beats (and what stays), the pipeline's switches, pace/v2_timing.sh

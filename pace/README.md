@@ -846,7 +846,7 @@ To bring the results back:
 cd ~/scratch/dl-proj-2026 && tar czf v2_decode2.tgz outputs/rule_verdict.json outputs/rule_verdict.md outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-d2*.out 2>/dev/null; ls -la v2_decode2.tgz
 ```
 
-## 4v. The piece-tempo prior and two voices (after or alongside 4t / 4u)
+## 4ai. The piece-tempo prior and two voices (after or alongside 4t / 4u)
 
 `pace/v2_tempo.sh` tunes the meter decoder's piece-tempo prior on validation (`meter_v4_gq_pt`,
 the same checkpoint) and measures it on whole pieces, with the two-voice score writer (`_tv`) in
@@ -871,7 +871,7 @@ To bring the results back:
 cd ~/scratch/dl-proj-2026 && tar czf v2_tempo.tgz outputs/runs/meter_v4_gq_pt/decode.json outputs/runs/meter_v4_gq_pt/eval_meter.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-pt*.out 2>/dev/null; ls -la v2_tempo.tgz
 ```
 
-## 4w. Compound meters in the meter's training (eleventh round)
+## 4aj. Compound meters in the meter's training (eleventh round)
 
 `pace/v2_compound.sh` fits the tracker's level per stretch on the real tracked beats (ASAP and
 Gangqinpu), trains `meter_v5_lv` (those levels replayed), `meter_v5_cw` (compound meters weighted
@@ -898,7 +898,7 @@ To bring the results back:
 cd ~/scratch/dl-proj-2026 && tar czf v2_compound.tgz configs/beat_noise_levels.json configs/beat_noise_bt_gangqinpu_levels.json outputs/meter_ts.md outputs/meter_ts.json outputs/runs/meter_v5_*/eval_meter.json outputs/runs/meter_v5_*/decode.json outputs/runs/meter_v5_*/config.json outputs/runs/meter_v5_*/log.csv outputs/runs/meter_v5_*/meter_scores_*.json outputs/runs/meter_v4_gq/eval_meter.json outputs/runs/meter_v4_gq/meter_scores_*.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval/*/summary.json outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md outputs/system_eval_gangqinpu/*/summary.json slurm-cm*.out slurm-met_meter_v5_*.log 2>/dev/null; ls -la v2_compound.tgz
 ```
 
-## Run order for 4x-4z: v6 data, our Beat This!, the models retrained
+## Run order for 4ak-4am: v6 data, our Beat This!, the models retrained
 
 **Step by step, with the exact commands and a "done when" check for each: [V6_RUNBOOK.md](V6_RUNBOOK.md).**
 
@@ -910,10 +910,10 @@ outputs there); steps that need different things run side by side (PACE allows 5
 | step | command | makes | needs |
 |---|---|---|---|
 | 0 | once on the login node: `pip install yt-dlp pytorch-lightning`, `conda install -c conda-forge fluidsynth`, SoundFonts into `data/raw/soundfonts/` | the tools | - |
-| 1 | `bash pace/v2_data.sh` (4y, stage fetch); and `STAGE=base bash pace/v2_btft.sh` (the base Beat This!, `bt_noasap`: needs no v6 data) | PianoCoRe rows (more PERiScoPe, ATEPP / GiantMIDI-Piano, Aria-MIDI's new works); their YouTube recordings; every Gangqinpu recording; Beat This!'s data without ASAP and `bt_noasap` | - |
+| 1 | `bash pace/v2_data.sh` (4al, stage fetch); and `STAGE=base bash pace/v2_btft.sh` (the base Beat This!, `bt_noasap`: needs no v6 data) | PianoCoRe rows (more PERiScoPe, ATEPP / GiantMIDI-Piano, Aria-MIDI's new works); their YouTube recordings; every Gangqinpu recording; Beat This!'s data without ASAP and `bt_noasap` | - |
 | 2 | `STAGE=build bash pace/v2_data.sh` | the recordings re-transcribed with Transkun; the **v6 data** (`data/processed`, the old kept as `data/processed_pre_v6`); the released Beat This! on every Gangqinpu recording | step 1 |
 | 3a | `STAGE=train bash pace/v2_data.sh` | the v6 labeller `nl_v6` (+ `_large`, `_noaria`) and meter models (`meter_v6*`, on the released Beat This!'s beats: the baseline) | step 2 |
-| 3b | `bash pace/v2_btft.sh` (4z, stage train), with 3a | the v6 data in its format (`data/beat_this_ft`); the base model too if step 1 did not start it (finished or queued, it is kept) | step 2 (it refuses before) |
+| 3b | `bash pace/v2_btft.sh` (4am, stage train), with 3a | the v6 data in its format (`data/beat_this_ft`); the base model too if step 1 did not start it (finished or queued, it is kept) | step 2 (it refuses before) |
 | 4 | `STAGE=finetune bash pace/v2_btft.sh` | the plain and multi-task fine-tunes, each on every fold and with each fold left out (10 models) | step 3b, `bt_noasap` (not 3a) |
 | 5 | `STAGE=use bash pace/v2_btft.sh` | both trackers' beats of every training performance (cross-fitted) and of the test recordings; `meter_v6_ft`, `meter_v6_ftm` trained on them; whole pieces | step 4; step 3a's `nl_v6` for its whole-piece scores |
 
@@ -922,12 +922,29 @@ outputs there); steps that need different things run side by side (PACE allows 5
   One after another the steps take 7-8 days; this way about 5.
 - The labeller is trained once (3a): it never reads tracked beats (it trains on score grids with simulated
   tracker timing), so `nl_v6` serves all three trackers; the meter model is retrained for each.
-- 4x (`pace/v2_render.sh`, the released Beat This! on renders) is a separate experiment, not a step of this order.
+- 4ak (`pace/v2_render.sh`, the released Beat This! on renders) is a separate experiment, not a step of this order.
 - The results to compare at the end (`outputs/system_eval/paired.md`, the Gangqinpu one too): `nl_v6 + meter_v6`
   (released tracker) against `nl_v6 + meter_v6_ft` (`_btft`) and `nl_v6 + meter_v6_ftm` (`_btftm`); the
   tracker alone: `nl_gq_mc + meter_v4_gq` on each one's beats; and `nl_v6_noaria + meter_v6_noaria` for Aria-MIDI.
+- **PM2S, the tracker to beat** (rounds 11-14's results, docs/experiments.md): round 9's `pm2s_hos` with
+  `meter_v4_gq_pmhs` beat the release by 2.33 MUSTER on real ASAP and 0.33 on Gangqinpu. Step 3a measures
+  it on the v6 data beside the Beat This! systems (jobs `mpmtrack`, `mpm`, `mpmres`, `mpmeval`, 4al):
+  `nl_v6 + meter_v6_pmhs` (the v6 meter for PM2S's beats), `nl_v6 + meter_v4_gq_pmhs` and
+  `nl_gq_mc + meter_v4_gq_pmhs`, all on PM2S's beats (`_pm_rpm_hos`). A fine-tuned Beat This! has to beat
+  these, not only the release.
 
-## 4x. Rendered beats: Beat This! on renders of every training performance
+**Queued all at once** (`AFTER=<Slurm dependency>`: a stage's jobs that wait for nothing wait for that
+instead, and its checks that the earlier stage finished are left to the jobs). Once step 2 is queued,
+steps 3a-5 can be queued behind it, each stage behind the jobs it needs, so nothing waits for anyone to
+log in:
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }  && [ -n "$(ids dtrack)" ] && [ -n "$(ids drebuild)" ]  && AFTER=afterok:$(ids dtrack) STAGE=train bash pace/v2_data.sh  && AFTER=afterok:$(ids drebuild) bash pace/v2_btft.sh  && AFTER=afterok:$(ids btexport) STAGE=finetune bash pace/v2_btft.sh  && AFTER=afterany:$(ids ftres):$(ids ftmres):$(ids mresume) STAGE=use bash pace/v2_btft.sh  && squeue -u "$USER"
+```
+
+A stage whose `afterok` job fails is cancelled with it (`--kill-on-invalid-dep`), not left waiting.
+
+## 4ak. Rendered beats: Beat This! on renders of every training performance
 
 `pace/v2_render.sh` gives every meter-model training performance with no recording Beat This!'s
 real beats of a render of it (FluidSynth and a sampled piano, `src/render.py`), in place of the
@@ -956,17 +973,17 @@ To bring the results back:
 cd ~/scratch/dl-proj-2026 && tar czf v2_render.tgz outputs/render_check data/processed/meter/tracked_report_render.json outputs/runs/meter_v4_gq_rb*/config.json outputs/runs/meter_v4_gq_rb*/log.csv outputs/runs/meter_v4_gq_rb*/eval_meter.json outputs/runs/meter_v4_gq_rb*/decode.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-rr*.out 2>/dev/null; ls -la v2_render.tgz
 ```
 
-## 4y. v6 data: a larger, balanced classical side, and the models retrained (larger ones too)
+## 4al. v6 data: a larger, balanced classical side, and the models retrained (larger ones too)
 
 `pace/v2_data.sh` grows the classical half of the training data without overfitting by work or by
 performance, then retrains the labeller and meter model on it, base and large, two seeds for the
-meter model. Steps 1, 2 and 3a of the run order above; `pace/v2_btft.sh` (4z) then exports this data, its
+meter model. Steps 1, 2 and 3a of the run order above; `pace/v2_btft.sh` (4am) then exports this data, its
 downloaded recordings included, for Beat This!. Once, on the login node: `pip install yt-dlp`.
 
 ```bash
 bash pace/v2_data.sh                  # stage 1, fetch (7 jobs)
 STAGE=build bash pace/v2_data.sh      # stage 2, re-transcription and the rebuild (4 jobs)
-STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces (8 jobs)
+STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces (11 jobs with the PM2S arm)
 COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
 ```
 
@@ -985,6 +1002,9 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   every work weighed as one performance in training (meter `--balance piece`, labeller `--piece-balance`).
 - **Models:** `nl_v6`, `nl_v6_large`, `nl_v6_noaria`; `meter_v6` (+ `_s1`), `meter_v6_large` (+ `_s1`), `meter_v6_ne`, `meter_v6_noaria`
   (note encoder). Not published (`PUBLISH=0`) until compared: whole pieces against `nl_gq_mc + meter_v4_gq`.
+- **The PM2S arm** (stage 3, when `outputs/runs/pm2s_hos/best.pt` is here): PM2S (`pm2s_hos`) on the v6
+  training data's notes (`mpmtrack`), `meter_v6_pmhs` trained for its beats (`mpm`, `mpmres`: round 9's
+  `meter_v4_gq_pmhs` recipe, 80k steps), whole pieces on PM2S's beats (`mpmeval`).
 - The current `data/processed` is kept as `data/processed_pre_v6`.
 
 To bring the results back:
@@ -993,7 +1013,7 @@ To bring the results back:
 cd ~/scratch/dl-proj-2026 && tar czf v2_data.tgz data/raw/pianocore/atepp/audio/fetch_report.json data/raw/pianocore/atepp_tk/retranscribe_report.json data/processed/report.json data/processed/meter/*report*.json outputs/runs/*_v6*/config.json outputs/runs/*_v6*/log.csv outputs/runs/*_v6*/eval_*.json outputs/system_eval/results.md outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/paired.md slurm-d*.out slurm-m*.out 2>/dev/null; ls -la v2_data.tgz
 ```
 
-## 4z. Our Beat This!: retrained without ASAP, fine-tuned on piano, plain and multi-task, cross-fitted
+## 4am. Our Beat This!: retrained without ASAP, fine-tuned on piano, plain and multi-task, cross-fitted
 
 `pace/v2_btft.sh` retrains Beat This! from scratch on its published data without ASAP, fine-tunes it on
 the v6 data (classical and modern, recordings and renders, the four cells balanced) in two versions,
@@ -1012,7 +1032,7 @@ retrains the meter model on each version's beats. Run it as steps 3b, 4 and 5 of
   renders (`--shares`): renders add pieces with no recording, but the meter model's training beats of
   those pieces (PERiScoPe, clean ASAP, Aria-MIDI: about 40% of its draws) come from renders, so the
   tracker must not become better on renders than on recordings.
-- Once, on the login node: FluidSynth and the SoundFonts as for 4x, and `pip install pytorch-lightning`.
+- Once, on the login node: FluidSynth and the SoundFonts as for 4ak, and `pip install pytorch-lightning`.
   Space: ~108 GB for Beat This!'s data without ASAP (`EXCLUDE="asap,harmonix"`: ~63 GB) plus ~25 GB.
 
 ```bash
@@ -1039,6 +1059,325 @@ To bring the results back:
 
 ```bash
 cd ~/scratch/dl-proj-2026 && tar czf v2_btft.tgz data/beat_this_ft/export_report.json data/beat_this_ft/pieces.json outputs/beat_this/*/status.json outputs/beat_this/*/metrics.csv outputs/beat_this/bt_ft*/models.json outputs/beat_this/bt_ft*/eval_beats_*.json data/processed/meter/tracked_report*ft*.json outputs/runs/meter_v6_ft*/config.json outputs/runs/meter_v6_ft*/log.csv outputs/runs/meter_v6_ft*/eval_meter.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-bt*.out slurm-ft*.out 2>/dev/null; ls -la v2_btft.tgz
+```
+
+## 4w. The pilot: every idea at small scale (before 4v)
+
+Before any full-scale run, `pace/v2_pilot.sh` tries each idea for beating the release cheaply, and
+`outputs/pilot/report.md` gives each a go / no go (`scripts/pilot_report.py`):
+
+| | idea | at pilot scale |
+|---|---|---|
+| A | meter ensembles | no training: the release's meter model on 5 views of each performance; round 7's three PM2S meter models averaged |
+| B | synthetic performances of written scores (PDMX) | 3,000 scores; meter_v4_gq's recipe for 12k steps without and with them |
+| C | PM2S retrained with stable optimisation | 16k steps at two rates: does the loss stay down |
+| D | deleting above p 0.8 | on the release |
+| E | choosing seq2seq or v2 per piece | its ceiling, from the scores |
+
+**Before you start:** `git fetch && git checkout michael && git pull`; the queue empty (8 jobs). For
+B, the scores once, on the login node (compute nodes may have no internet; about 2 GB):
+
+```bash
+python scripts/fetch_pdmx.py --list          # the Zenodo record's files
+python scripts/fetch_pdmx.py --max 20000     # the scores' archive -> data/raw/pdmx/mxl/
+bash pace/v2_pilot.sh
+```
+
+Without the scores, B is skipped (the script says so) and the rest runs. Nothing is published.
+About 4-6 hours; `q1final` writes the report.
+
+To bring the results back:
+
+```bash
+cd ~/scratch/dl-proj-2026 && tar czf v2_pilot.tgz outputs/pilot outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md outputs/runs/meter_v4_gq*/eval_meter.json outputs/runs/meter_v4_gq*/decode.json outputs/runs/meter_v4_gq_*p12k/log.csv outputs/runs/pm2s_pilot*/log.csv slurm-r2*.out slurm-p3*.out data/processed/meter/synthetic_report.json slurm-q1*.out slurm-met_meter_v4_gq_*p12k*.log slurm-pm2s_pilot*.log 2>/dev/null; ls -la v2_pilot.tgz
+```
+
+```bash
+scp <gtid>@login-ice.pace.gatech.edu:~/scratch/dl-proj-2026/v2_pilot.tgz . && tar xzf v2_pilot.tgz
+```
+
+## 4x. The pilot, part 2: 2/4 against 4/4 (alongside 4w)
+
+The demo writes one piece in two bar lengths (Lemon: 45 bars of 4/4 and 23 of 2/2; Maple Leaf Rag:
+46 of 2/4 and 19 of 4/4). `pace/v2_pilot2.sh` tries three fixes at small scale; its jobs wait for
+4w's still queued, so both fit the queue:
+
+| | fix | at pilot scale |
+|---|---|---|
+| F | one meter per piece after decoding (`src/meter.py consistent_meter`, `decode.json` `one_meter`) | no training: the release's meter model with the rule at 0.5 and 0.6 (`meter_v4_gq_om5`, `_om6`), meter scores and whole pieces |
+| G | the repetition features (`rep_features`, `train_meter.py --rep-features`) | 12k steps against 4w's `meter_v4_gq_p12k` |
+| H | bar-length-tolerant training (`--tolerant`) | 12k steps, judged on the time signature with 2/4 = 4/4 = 2/2 |
+
+```bash
+git pull && bash pace/v2_pilot2.sh
+```
+
+Every meter evaluation now also reports `ts_acc_equiv` (2/4 = 4/4 = 2/2, 6/8 = 12/8) and
+`ts_changes_per_100_bars`. `outputs/pilot/report.md` gets sections F-H. Bring the results back with
+4w's command (it includes them).
+
+## 4y. The pilot, part 3: spelling, stems and swing (alongside 4w, 4x)
+
+Three rules on the written score, each its own system against the release (`nl_gq` + `meter_v4_gq`,
+`tidy,d95`). `pace/v2_pilot3.sh` waits for 4w's and 4x's jobs still queued:
+
+| suffix | rule | why |
+|---|---|---|
+| `_ps` | PKSpell's key signature and spellings (`src/pkspell.py`; Foscarin et al., ISMIR 2021, MIT) | spelling error ~12% against Beyer & Dai's 8.6%; on music21's corpus it spells 97.5% of notes right against v2's 84.9% |
+| `_eg` | clefs from each staff's range, one-voice stems by the engraver's rule (`src/readable.py engrave_score`) | stem error ~51% against 25%: v2 set stems only where a staff has two voices |
+| `_sw` | swung pairs written straight under a swing marking (`src/swing.py`) | Lemon: 78% -> 96% of the sheet's right-hand onsets in bars 2-7 |
+
+```bash
+module load anaconda3 && conda activate dl-proj    # the login node fetches PKSpell's weights
+git pull && bash pace/v2_pilot3.sh
+```
+
+`_ps` and `_eg` are applied to the release's scores as written already
+(`scripts/postprocess_scores.py`); `_sw` and all three together run through the pipeline. Section I
+of `outputs/pilot/report.md` has the MUSTER and the score-similarity spelling, stem and staff
+errors, with a go / no go. PKSpell was trained on ASAP's scores, our ASAP test pieces included:
+Gangqinpu is its honest test.
+
+## 4z. Headroom tests: what an idea could gain at most (no training)
+
+Before building a proposed improvement, `pace/v2_headroom.sh` (`scripts/headroom.py`) measures its
+ceiling with the released models:
+- **A learned duration / position chooser** (picking each note's written length from the
+  surrounding notes among the labeller's own top candidates): `nl_gq`'s heads with the best of
+  their top 2 / 4, the windows rendered and scored. If even that oracle barely lifts duration
+  accuracy, the chooser is not worth training.
+- **Local meter repair** (a ranker over alternative grids where the decoder is unsure):
+  `meter_v4_gq`'s grid against the best of the decoded one, bar lines shifted by 1-3 beats, note
+  values halved or doubled, each of the 3 likeliest time signatures, and one meter per piece. Per
+  piece and per 8 bars.
+
+```bash
+git pull && bash pace/v2_headroom.sh       # 4 jobs, about an hour or two
+```
+
+`outputs/headroom/report.md`; bring it back with `scp` (it is small).
+
+## 4aa. Twelfth round: everything the pilots said to scale, one stage after another
+
+The pilot (4w-4y) and the headroom tests (4z) left four things worth a full run. `pace/v2_round12.sh`
+submits them all at once, each stage waiting for every job of the one before (`afterany`), so they
+run in turn and never compete for the queue:
+1. **ensemble**: round 11 (4v, `pace/v2_ensemble.sh`). Averaging three seeds beat one seed by
+   0.5-0.7 MUSTER on real ASAP with the PM2S meters (the pilot's A); this is the same for the
+   release's Beat This! meter, which the pilot did not test.
+2. **chooser**: the duration chooser (`src/dur_chooser.py`): each note's written length picked among
+   the labeller's top 4 from the notes placed around it (`scripts/train_dur_chooser.py`, trained on
+   the validation windows, measured on the test windows). The headroom test found the right
+   length in the top 4 for 95% of notes, and a perfect pick would raise rendered duration accuracy
+   from 0.87 to 0.97. Whole pieces with it (`_dc`) and with the new defaults: one meter per piece
+   (`meter_v4_gq_om6`), swing (`_sw`), and d80, MIDI input's setting.
+3. **seq2seq**: the seq2seq recipe (`sf_base_reg_cab_c128`) retrained on the rebuilt data with 30% of
+   its windows from Gangqinpu (`train_model.py --gangqinpu-share 0.3`, run `sf_c128_gq30`; Gangqinpu
+   data was v2's biggest single gain, -1.93 MUSTER on pop). Up to 3 x 8 h jobs, each resuming the
+   last; whole pieces on ASAP and Gangqinpu.
+4. **pm2s**: round 9 (`pace/v2_pm2s2.sh`), PM2S retrained with stable settings (the pilot's C).
+
+```bash
+git pull && bash pace/v2_round12.sh                       # all four stages, ~27 jobs, 2-3 days
+STAGES="chooser seq2seq" bash pace/v2_round12.sh          # only some, in this order
+```
+
+Reports: `outputs/round11/report.md` (ensembles), `outputs/round12/report.md` (the chooser on the
+windows and on whole pieces, the new defaults, seq2seq with Gangqinpu against seq2seq before and
+against v2), and round 9's `outputs/compare` and `paired.md`. If `sf_c128_gq30` is not finished after
+its three jobs, `STAGES=seq2seq bash pace/v2_round12.sh` resumes it. Nothing is published (`PUBLISH=0`).
+
+## 4ab. Thirteenth round: what a better grid is worth, and meter pretraining
+
+The grid is v2's bottleneck (onset F1 0.78-0.86 on the true grid, 0.26-0.49 on the meter models'),
+and every meter idea so far moved it little. `pace/v2_round13.sh`:
+- **grid** (starts at once, ~4 GPU hours): whole pieces of the release with a perfect meter model on
+  its tracked beats (`_og`, the ceiling of any meter fix), with the annotated beats too (`_ogt`), on
+  the seq2seq system's score aligned to the performance (`_s2g`: seq2seq is ~2 MUSTER better on
+  ASAP and writes its bar lines from the notes), and with the labeller's bar lines fed back to the
+  decoder (`_rf`). `src/grid_sources.py`; `system_scores.py --grid / --refine`.
+- **pretrain** (waits for every job already queued, round 12, unless `PRETRAIN_AFTER=now`):
+  Aria-MIDI's unique subset (32,522 solo-piano transcriptions, CC-BY-NC-SA 4.0,
+  `scripts/fetch_aria_midi.py`), PM2S's beats of each, the meter model pretrained to rebuild masked
+  beats (`scripts/pretrain_meter.py`), then the pilot's 12k-step recipe from it
+  (`meter_v4_gq_pt_p12k`) against the same recipe from scratch (`meter_v4_gq_p12k`).
+
+```bash
+git pull && bash pace/v2_round13.sh        # 9 jobs
+```
+
+`outputs/round13/report.md`: section 1 (the grid) after `g1final`, section 2 (pretraining) after `p1final`.
+
+## 4ac. Simpler rhythms (any time; 4 jobs)
+
+v2 writes the rhythm it hears: a detached off-beat eighth as a 1/6-beat note and rests, a rushed run
+as 32nds or a quintuplet, where an arrangement writes plain eighths and sixteenths (the Lemon demo:
+28 of its 69 bars had a rare rhythm). `pace/v2_simplicity.sh` measures, on whole pieces:
+- `_sp10`, `_sp20`: rarer rhythms cost 1 or 2 times their complexity in the labeller's choice
+  (`src/labeller.py rhythm_complexity`);
+- `_sl`: rare written lengths made plain (`src/readable.py simplify_lengths`);
+- `_sp20_sl`: both (Lemon: 28 -> 8 bars);
+- `_jf`: the demo's jump fix, where Lemon's 3/4 and 2/4 bars came from.
+
+```bash
+git pull && bash pace/v2_simplicity.sh
+```
+
+`outputs/simplicity/report.md`: how often each writes a rare rhythm against the reference scores,
+MUSTER (onset / offset parts), score similarity's duration error, and MUSTER against the release.
+
+## 4ad. Articulation pilot (any time; 6 jobs)
+
+The labeller writes the length it hears: a detached off-beat eighth comes out as a 1/6-beat note and
+rests (Lemon: 124 rare written lengths). Training varies played lengths by only ~15%, so it never
+learned that written lengths do not follow played ones. `src/dataset.py articulate` plays training
+windows detached, legato or held, stretch by stretch and hand by hand, with the targets unchanged
+(`train_labeller.py --articulation`). `pace/v2_articulation.sh` trains `nl_gq`'s recipe for 20k
+steps without and with it on half the windows (`nl_gq_p20k`, `nl_gq_art_p20k`), evaluates both on
+the test windows and on whole pieces with `meter_v4_gq`.
+
+```bash
+git pull && bash pace/v2_articulation.sh
+```
+
+`outputs/articulation/report.md`: duration accuracy on the windows, rare rhythms against the
+reference scores, MUSTER paired, and a go / no go for `nl_gq`'s full recipe with it.
+
+## 4ae. Fourteenth round: pretrained meters, more pretraining data, beat errors, a pretrained labeller
+
+Round 13: a perfect meter model would gain ~1 MUSTER on ASAP, perfect beats as well ~4 (real) and 6
+(clean); the meter's Aria-MIDI pretraining lifted its 12k pilot on every real test set. Four
+experiments side by side (`pace/v2_round14.sh`, 19 jobs), none waiting for another:
+- **A:** `meter_v4_gq`'s full recipe from the pretraining, three seeds (`meter_v4_gq_ptr*`), their
+  ensembles (`_ens3`, `_ens3t`), whole pieces against the release and round 11's ensemble.
+- **B:** Aria-MIDI's deduped subset (~150k files), the pretraining on them (`meter_pt150`), the
+  12k pilot from it (`meter_v4_gq_pt150_p12k`) against round 13's from 32k files.
+- **C:** which beat-tracking errors cost the most (`scripts/beat_errors.py`, CPU):
+  `outputs/beat_errors/report.md`.
+- **D:** the labeller's masked-note pretraining (`scripts/pretrain_labeller.py`), `nl_gq`'s recipe for
+  20k steps from it (`nl_gq_ptl_p20k`) against the same from scratch (`nl_gq_p20k`, 4ad's).
+
+```bash
+git pull && bash pace/v2_round14.sh
+```
+
+`outputs/round14/report.md` (A, B, D) after `r4final`.
+
+## 4af. Fifteenth round: the release candidate on PM2S's beats
+
+Round 9's stably retrained PM2S (`pm2s_hos`) with its meter model (`meter_v4_gq_pmhs`) beat the
+release by 2.3 MUSTER on real ASAP and 4.3 on clean MIDI; round 12's seq2seq with Gangqinpu
+(`sf_c128_gq30`) beat it everywhere. Four experiments side by side (`pace/v2_round15.sh`, 12 jobs;
+every PM2S job gets `PM2S_WEIGHTS` / `PM2S_TAG=hos`):
+- **A:** the candidate, no training: `nl_gq+meter_v4_gq_pmhs:tidy,d95,jf,pm,rpm` (and d80 on clean).
+- **B:** its meter from the Aria-MIDI pretraining, three seeds (`meter_v4_gq_pmhs_ptr*`), their
+  ensemble (`_ptr_ens3`) and the four with `meter_v4_gq_pmhs` (`meter_v4_gq_pmhs_ens4`), each in A.
+- **C:** seq2seq given PM2S's beats of the notes (`sf_c128_gq30:meter:spm`; system `_spm_hos`).
+- **D:** v2 on the new seq2seq's grid (`s2gq`: `--grid seq2seq --grid-run sf_c128_gq30`).
+
+```bash
+git pull && bash pace/v2_round15.sh
+```
+
+`outputs/round15/report.md` after `r5final`: each against the release and against seq2seq, and the
+best system per condition.
+
+**Part b** (`pace/v2_round15b.sh`, 5 jobs, after `v2_round15.sh`): the team's published release from
+Hugging Face (`nl_gq_mc + meter_v4_gq`, beat decoding and `_jf`) scored on our test pieces, and the
+candidate with `model`'s beat decoding (nl_gq's tuned `beat_decode.json` from the same release). Its
+files are fetched on the login node (`outputs/runs/nl_gq_mc_hf`); `x5final` scores everything again
+after `r5final` and adds both, and every system's share of rare rhythms, to the round 15 report.
+
+```bash
+bash pace/v2_round15b.sh
+```
+
+## 4ag. The rhythm prior pilot: fewer stray triplets (any time; 6 jobs)
+
+v2 writes triplets the playing does not support (Lemon: 62% of bars with a rare rhythm), because
+the labeller places each note on its own; a global penalty on rare rhythms cost 0.3-0.7 MUSTER on
+classical. `pace/v2_rhythm.sh`: the beat decoding (`src/beat_decode.py`) decodes the beats' families
+(straight / triplet / other) as a sequence with a prior learned from the written scores
+(`scripts/fit_rhythm_prior.py`: how rare a triplet beat is, that triplets come in runs); its weight
+tuned on the validation windows with the rest (`tune_beat_decode.py --prior-file`), against the same
+tuning without it, then round 15's candidate with each on whole pieces. Go: rare rhythms down on
+Gangqinpu, MUSTER not worse beyond chance anywhere.
+
+```bash
+git pull && bash pace/v2_rhythm.sh
+```
+
+`outputs/rhythm/report.md` after `rpfinal`.
+
+## 4ah. Sixteenth round, part A: a time-signature prior (any time after round 15's meters; 5 jobs)
+
+Two of round 15's three pretrained meter seeds (`meter_v4_gq_pmhs_ptr_s1`, `_s2`) lose 10-21 points
+of time-signature accuracy on ASAP, PM2S's beats. The tolerant accuracy drops too, so this is more
+than bars halved or doubled: they read 4/4 as 12/8, which is not among `meter_v4_gq_pmhs`'s most
+common errors. Their downbeats hold. `pace/v2_round16.sh` adds a prior from the written scores' meters
+to the decoder (`src/meter.py ts_logprior`, `DecodeConfig.ts_prior_weight`). It is the share of the
+training scores' beats in each time signature (ASAP, PERiScoPe and Gangqinpu averaged), added at
+every beat. Its weight is tuned on validation on top of each meter's own tuned decoder
+(`eval_meter.py --ts-prior`). Each of the six round 15 meters gets a copy, `<meter>_tsp` (the same
+checkpoint, `pace/v2_jobs.sh tsprior`), tested on PM2S's beats. No training, and no new systems, so
+it can run while round 15's scoring does.
+
+```bash
+git pull && bash pace/v2_round16.sh
+```
+
+`outputs/round16/report.md` after `r6final` lists each meter against its `_tsp` copy, the bars each
+reads wrong, and the performances written in 6/4 (6/4 read as 6/8 is every meter's costliest error).
+Part B, the prior in the candidate's systems or a seq2seq-led round, is commented out at the end of
+the script until round 15's report decides which.
+
+## 4v. Eleventh round: meter ensembles (any time after 4q)
+
+The grid is v2's bottleneck: the labeller's window onset F1 is 0.78-0.86 on the true grid and
+0.26-0.49 on the meter models' grids. And meter models of one recipe differ a lot from seed to seed
+(time-signature accuracy up to 0.09 apart; ~0.9 MUSTER on whole pieces), more than most changes
+measured, while a larger model overfits. This round averages several meter models' probabilities
+before the decoder (`src/meter.py` MeterEnsemble, `scripts/make_ensemble.py`), each ensemble with its
+own decoder tuned on validation, and measures them on whole pieces against the release's
+`nl_gq` + `meter_v4_gq`. Nothing is published (`PUBLISH=0`).
+
+**Before you start:** `git fetch && git checkout michael && git pull` (this round's code is on `michael`), and the pilot (4w) first;
+room for 7 jobs in the queue. The script lists any earlier round's file it needs and stops if one is
+missing. `nl_gq` and `meter_v4_gq` come from the model repo (`scripts/install_run.py`) when this
+account has not trained them; when this account's `meter_v4_gq` is a different training of the same
+recipe, the published one joins as a fourth member (`meter_v4_gq_ens4`).
+
+```bash
+bash pace/v2_ensemble.sh
+```
+
+| job | what | waits for |
+|---|---|---|
+| `e1tests` | the test suites (CPU) | - |
+| `e1prep` | models from the repo where missing; Gangqinpu's whole test pieces if missing; `meter_v4_gq_tta` (the release's model on 5 views: as is, -3 / +3 semitones, x0.9 / x1.1 time) | `e1tests` |
+| `e1train` | `meter_v4_gq_s1`, `meter_v4_gq_s2` (the release's recipe, seeds 1 and 2), about 3 h | `e1tests` |
+| `e1ens` | `meter_v4_gq_ens3` (3 seeds), `meter_v4_gq_ens3t` (3 seeds x 5 views), `meter_v4_gq_ens4` (if made) | `e1train`, `e1prep` |
+| `e1asap`, `e1gq` | whole pieces with `nl_gq` at the release's settings (`tidy,d95`), every meter model above; and `d80` on the release and on `ens3t` | `e1ens` (finished or not), `e1prep` |
+| `e1final` | Beyer & Dai's metrics on both test sets, `paired.md`, `outputs/round11/report.md` | `e1asap`, `e1gq` (finished or not) |
+
+**What to check:** `outputs/round11/report.md`: the meter scores of every seed and ensemble, the
+whole pieces paired against the release, and the verdict (better beyond chance on a condition and
+worse on none). The single seeds against the release show how far chance alone moves it.
+
+**If something goes wrong:**
+- *A seed did not finish in 7.5 h* (`e1ens` and after are cancelled): `bash pace/v2_ensemble.sh` again
+  (it resumes from `last.pt`; what finished is kept).
+- *Only the ensembles and the evaluation again:* `STAGE=eval bash pace/v2_ensemble.sh`.
+- *`e1prep` failed on the download* (a private repo needs `hf auth login` once): log in and run again.
+
+To bring the results back (PACE, then your machine, from the repo folder):
+
+```bash
+cd ~/scratch/dl-proj-2026 && tar czf v2_ensemble.tgz outputs/round11 outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md outputs/runs/meter_v4_gq*/eval_meter.json outputs/runs/meter_v4_gq*/decode.json outputs/runs/meter_v4_gq_*/config.json outputs/runs/meter_v4_gq_s*/log.csv slurm-e1*.out slurm-met_meter_v4_gq_s*.log 2>/dev/null; ls -la v2_ensemble.tgz
+```
+
+```bash
+scp <gtid>@login-ice.pace.gatech.edu:~/scratch/dl-proj-2026/v2_ensemble.tgz . && tar xzf v2_ensemble.tgz
 ```
 
 ## 5. Compare the runs and bring results back
