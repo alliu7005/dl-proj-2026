@@ -175,6 +175,75 @@ def test_retranscribe_two_step_alignment():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_off_keyboard_notes_dropped_synthetic():
+    """pianocore_performance on a made-up performance (no PianoCoRe rows needed): the notes off the
+    keyboard (below 21, above 108) are dropped and counted, the rest kept in order."""
+    import src.preprocessing.performance as perf_mod
+    import src.preprocessing.pianocore as pc
+    import src.preprocessing.segment as seg_mod
+    t = np.arange(80) * 0.25
+    notes = np.stack([40 + (np.arange(80) % 40), t, t + 0.2, np.full(80, 64.0)], 1)
+    notes[[3, 30, 50, 77], 0] = [18, 20, 109, 120]
+    d = {"interpolated": np.zeros(80, bool), "beat": np.arange(80) * 0.5}
+    saved = (pc.load_aligned, pc.match_raw_to_refined, perf_mod.load_performance, seg_mod.timeline_from_alignment)
+    try:
+        pc.load_aligned = lambda *a, **k: d
+        pc.match_raw_to_refined = lambda raw, d, keep: (np.arange(80), np.arange(80))
+        perf_mod.load_performance = lambda b: (notes.copy(), np.zeros((0, 2)))
+        tl_obj = object()   # (a string would be an error message)
+        seg_mod.timeline_from_alignment = lambda *a: tl_obj
+        row = {"refined_performance_midi_bytes": b"", "refined_score_midi_bytes": b"", "refined_alignment_bytes": b"",
+               "performance_midi_bytes": b""}
+        out, _, tl, info = pc.pianocore_performance(row, [], 0.0)
+    finally:
+        pc.load_aligned, pc.match_raw_to_refined, perf_mod.load_performance, seg_mod.timeline_from_alignment = saved
+    assert tl is tl_obj and info["dropped_off_keyboard"] == 4 and info["dropped_unaligned_notes"] == 0
+    assert len(out) == 76 and ((out[:, 0] >= 21) & (out[:, 0] <= 108)).all()
+    assert np.array_equal(out, np.delete(notes, [3, 30, 50, 77], 0))
+
+
+def test_off_keyboard_notes_dropped():
+    """A transcription with notes below A0 and above C8 (Aria-AMT writes some: 9 in the v6 data) loses
+    exactly those; the rest, and the time map, are unchanged."""
+    import pyarrow.parquet as pq
+
+    from src.preprocessing.performance import load_performance
+    from src.render import write_midi
+    files = sorted(PC.glob("rows-*.parquet"))
+    if not files:
+        print("  (skipped: no PianoCoRe rows here)")
+        return
+    from src.preprocessing.pianocore import load_unfolded_score, pianocore_performance, score_midi_shift
+    xml = {r["score_xml_path"]: r for f in PC.glob("scores-*.parquet") for r in pq.read_table(f).to_pylist()}
+    row = None
+    for f in files[:5]:
+        for r in pq.read_table(f).slice(0, 8).to_pylist():
+            if r["score_xml_path"] not in xml:
+                continue
+            ms = load_unfolded_score(xml[r["score_xml_path"]]["score_xml_bytes"], Path(r["score_xml_path"]).suffix)
+            shift, match = score_midi_shift(r["refined_score_midi_bytes"], ms)
+            if match >= 0.9 and not isinstance(pianocore_performance(r, ms, shift), str):
+                row, measures, sh = r, ms, shift
+                break
+        if row is not None:
+            break
+    assert row is not None, "no usable PianoCoRe row"
+    orig, _ = load_performance(row["performance_midi_bytes"])
+    extra = orig[[5, 6, 7, 8]].copy()            # at the times of real notes: inside the aligned span
+    extra[:, 0] = [18, 20, 109, 115]
+    with tempfile.TemporaryDirectory() as t:
+        midi = Path(t) / "t.mid"
+        write_midi(np.concatenate([orig, extra]), midi)
+        a = pianocore_performance(row, measures, sh)
+        b = pianocore_performance(dict(row, transcription_midi_bytes=midi.read_bytes()), measures, sh)
+    assert not isinstance(b, str), b
+    assert b[3]["dropped_off_keyboard"] == 4 and a[3]["dropped_off_keyboard"] == 0
+    assert ((b[0][:, 0] >= 21) & (b[0][:, 0] <= 108)).all()
+    assert len(b[0]) == len(a[0])
+    ts = np.linspace(float(orig[:, 1].min()) + 1, float(orig[:, 1].max()) - 1, 7)
+    assert np.allclose(np.asarray(a[2].tm(ts)), np.asarray(b[2].tm(ts)))
+
+
 def test_build_reads_extra_folders():
     """load_pianocore over several folders marks the extra ones' rows; pianocore_dirs keeps only
     extra folders that exist."""

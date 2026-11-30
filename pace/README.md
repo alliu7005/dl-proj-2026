@@ -939,7 +939,7 @@ steps 3a-5 can be queued behind it, each stage behind the jobs it needs, so noth
 log in:
 
 ```bash
-cd ~/scratch/dl-proj-2026 && git pull && ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }  && [ -n "$(ids dtrack)" ] && [ -n "$(ids drebuild)" ]  && AFTER=afterok:$(ids dtrack) STAGE=train bash pace/v2_data.sh  && AFTER=afterok:$(ids drebuild) bash pace/v2_btft.sh  && AFTER=afterok:$(ids btexport) STAGE=finetune bash pace/v2_btft.sh  && AFTER=afterany:$(ids ftres):$(ids ftmres):$(ids mresume) STAGE=use bash pace/v2_btft.sh  && squeue -u "$USER"
+cd ~/scratch/dl-proj-2026 && git pull && ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }  && [ -n "$(ids dtrack)" ] && [ -n "$(ids drebuild)" ]  && AFTER=afterok:$(ids dtrack) STAGE=train bash pace/v2_data.sh  && AFTER=afterok:$(ids drebuild) bash pace/v2_btft.sh  && AFTER=afterok:$(ids btexport) STAGE=finetune bash pace/v2_btft.sh  && AFTER=afterany:$(ids ftres):$(ids ftmres):$(ids mresume),afterok:$(ids btexport):$(ids mtests) STAGE=use bash pace/v2_btft.sh  && squeue -u "$USER"
 ```
 
 A stage whose `afterok` job fails is cancelled with it (`--kill-on-invalid-dep`), not left waiting.
