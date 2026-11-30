@@ -175,7 +175,7 @@ tests/test_readable.py           the readability rules: jumps (and what is no ju
 tests/test_check_env.py          scripts/check_env.py: blocked / missing / failed, the Code Integrity log's paths
 tests/test_beat_levels.py        the tracker's levels: found, fitted, replayed by meter kind, old configs unchanged, compound weighting, the report, pace/v2_compound.sh
 tests/test_piece_tempo.py        the piece-tempo prior: its reference and term, a stretch at double speed fixed, its tuning, the jobs' task, pace/v2_tempo.sh
-tests/test_chain.py              the v6 stages queued behind each other (AFTER), pace/v2_data.sh's PM2S arm, meter_v6_pmhs's recipe
+tests/test_chain.py              the v6 stages queued behind each other (AFTER), pace/v2_data.sh's PM2S arm (STAGE=pm2s too), meter_v6_pmhs's recipe
 tests/test_synthetic.py          synthetic performances: rendering a written score, the build script, the PDMX unpacking, pace/v2_pilot.sh
 tests/test_articulation.py       the articulation augmentation, its flag and recipes, pace/v2_articulation.sh
 tests/test_simplicity.py         rhythm complexity, the penalty, plain lengths, the report's counts, pace/v2_simplicity.sh

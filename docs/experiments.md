@@ -1852,6 +1852,10 @@ pace/v2_btft.sh, pace/README.md "Run order"). Writing the test for it found `STA
 pace/v2_btft.sh ending silently before it submitted anything: its `folds` helper returned the last
 test's failure and `set -e` stopped the script; fixed.
 
+`pm2s_hos` and `meter_v4_gq_pmhs` were trained on Michael's account, so stage 3 first went in without the
+PM2S arm; `STAGE=pm2s` of pace/v2_data.sh adds the arm alone once they are copied in, behind the stage 3
+jobs still queued, with the pending `mfinal` made to wait for it (one `paired.md` with both trackers).
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A
