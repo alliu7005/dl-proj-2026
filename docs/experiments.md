@@ -1862,6 +1862,12 @@ for others to end (`mresume`, `ftres`, ...) would have run on the half-built dat
 also needs its stage's first job to succeed (`mtests`; the export; `btprep`), so one failure cancels
 the rest of the chain. Beat This!'s spectrograms were deleted once the base model was done.
 
+The second rebuild finished every step, then `tests/test_integrity` found 9 training notes below
+A0 (pitches 18-20), all from Aria-AMT's transcriptions of 3 Aria-MIDI performances (of 51.6M notes).
+`pianocore_performance` now drops input notes off the keyboard (21-108) and counts them
+(`dropped_off_keyboard`). The use stage's `AFTER` also needs the export and `mtests` to succeed: waiting
+only for jobs to end, `btprep` had started after the failed rebuild.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A

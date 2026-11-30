@@ -189,7 +189,9 @@ def pianocore_performance(row: dict, measures, shift_q: float, min_anchor_frac: 
     from raw notes matched exactly to aligned refined notes (``match_raw_to_refined``), each
     giving (raw onset, score quarter); interpolated notes are excluded. Raw notes more than
     ``max_anchor_gap_s`` from any anchor are dropped: they are passages the alignment cut out
-    (unscored repeats, lead-in/out), so no target exists for them."""
+    (unscored repeats, lead-in/out), so no target exists for them. Notes off the piano's keyboard
+    (outside 21-108) are dropped too: Aria-AMT writes a few below A0 (9 notes in 3 Aria-MIDI
+    performances of the v6 data), and every model indexes pitches from 21."""
     from .performance import load_performance
     from .segment import timeline_from_alignment
 
@@ -214,11 +216,14 @@ def pianocore_performance(row: dict, measures, shift_q: float, min_anchor_frac: 
     near = np.minimum(np.abs(notes[:, 1] - anchor_t[np.clip(j - 1, 0, len(anchor_t) - 1)]),
                       np.abs(notes[:, 1] - anchor_t[np.clip(j, 0, len(anchor_t) - 1)]))
     kept = near <= max_anchor_gap_s
+    on_keys = (notes[:, 0] >= 21) & (notes[:, 0] <= 108)
     tl = timeline_from_alignment(raw[raw_i, 1], d["beat"][ref_i] - shift_q, measures)
     if isinstance(tl, str):
         return tl
     dropped = int((~kept).sum())
-    notes = notes[kept]
+    off_keys = int((kept & ~on_keys).sum())
+    notes = notes[kept & on_keys]
     if len(pedal):  # keep pedal presses overlapping the kept notes' span
         pedal = pedal[(pedal[:, 1] > notes[:, 1].min() - 1) & (pedal[:, 0] < notes[:, 2].max() + 1)]
-    return notes, pedal, tl, {"anchor_frac": round(frac, 3), "dropped_unaligned_notes": dropped}
+    return notes, pedal, tl, {"anchor_frac": round(frac, 3), "dropped_unaligned_notes": dropped,
+                              "dropped_off_keyboard": off_keys}

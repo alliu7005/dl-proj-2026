@@ -194,11 +194,14 @@ def test_btft_after():
     assert dep(jobs["ftres"][1]) == "afterany:" + ":".join(jobs[j][0] for j in ("ftfull", "ft01", "ft23")) + ",afterok:9003"
     assert "--kill-on-invalid-dep=yes" in jobs["ftres"][1] and "--kill-on-invalid-dep=yes" in jobs["ftmres"][1]
     assert "--multitask" in jobs["ftmfull"][1] and "--multitask" not in jobs["ftfull"][1]
-    r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "use", "AFTER": "afterany:1:2:3"})
+    # as queued in the runbook: the fine-tunes' and mresume's end, and the export's and mtests' success
+    r, jobs = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "use", "AFTER": "afterany:1:2:3,afterok:4:5"})
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list(jobs)[0] == "btprep" and dep(jobs["btprep"][1]) == "afterany:1:2:3"
-    assert "--kill-on-invalid-dep" not in jobs["btprep"][1]
-    assert all(dep(c) != "afterany:1:2:3" for name, (_, c) in jobs.items() if name != "btprep")
+    assert list(jobs)[0] == "btprep" and dep(jobs["btprep"][1]) == "afterany:1:2:3,afterok:4:5"
+    assert "--kill-on-invalid-dep=yes" in jobs["btprep"][1] and "no afterok" not in r.stdout
+    assert all("4:5" not in c for name, (_, c) in jobs.items() if name != "btprep")
+    r, _ = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "use", "AFTER": "afterany:1:2:3"})
+    assert r.returncode == 0 and "AFTER has no afterok" in r.stdout
     assert dep(jobs["bttrack0"][1]) == f"afterok:{jobs['btprep'][0]}"
     for j in ("btmeter", "btmeter2", "bteval", "btfinal"):   # cancelled if btprep fails
         d = dep(jobs[j][1])

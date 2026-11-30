@@ -207,6 +207,7 @@ if [ -z "$AFTER" ]; then
   done_run "$NL" || echo "note: $NL (pace/v2_data.sh stage 3) is not finished: its whole-piece systems will be skipped until it is"
 else
   echo "the stage's first job waits for $AFTER"
+  case "$AFTER" in *afterok:*) ;; *) echo "note: AFTER has no afterok: btprep starts even if what it waits for was cancelled (add ,afterok:<the export>:<mtests>)" ;; esac
 fi
 # the K fold runs joined by commas (the last test fails: return 0, or set -e would end the script)
 folds() { for ((f = 0; f < K; f++)); do printf "%s" "${1}_fold$f"; [ $f -lt $((K - 1)) ] && printf ","; done; return 0; }

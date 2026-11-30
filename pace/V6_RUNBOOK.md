@@ -125,12 +125,13 @@ cd ~/scratch/dl-proj-2026 && git pull && ids() { squeue -h -u "$USER" -n "$1" -o
  && AFTER=afterok:$(ids dtrack) STAGE=train bash pace/v2_data.sh \
  && AFTER=afterok:$(ids drebuild) bash pace/v2_btft.sh \
  && AFTER=afterok:$(ids btexport) STAGE=finetune bash pace/v2_btft.sh \
- && AFTER=afterany:$(ids ftres):$(ids ftmres):$(ids mresume) STAGE=use bash pace/v2_btft.sh \
+ && AFTER=afterany:$(ids ftres):$(ids ftmres):$(ids mresume),afterok:$(ids btexport):$(ids mtests) STAGE=use bash pace/v2_btft.sh \
  && squeue -u "$USER"
 ```
 
 Step 3a waits for `dtrack`, 3b for `drebuild`, step 4 for 3b's export, step 5 for the fine-tunes and
-3a's `nl_v6`. A failed `drebuild` / `dtrack` / export cancels everything that waits on it, the jobs
+3a's `nl_v6` (and for the export and 3a's tests to have succeeded: waiting only for jobs to end, it
+started once after a failed `drebuild` had cancelled the fine-tunes). A failed `drebuild` / `dtrack` / export cancels everything that waits on it, the jobs
 that only wait for others to end included (each also needs its stage's first job to succeed). Then check each step's
 "done when" below as its jobs finish.
 
