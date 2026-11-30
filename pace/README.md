@@ -846,6 +846,226 @@ To bring the results back:
 cd ~/scratch/dl-proj-2026 && tar czf v2_decode2.tgz outputs/rule_verdict.json outputs/rule_verdict.md outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-d2*.out 2>/dev/null; ls -la v2_decode2.tgz
 ```
 
+## 4ai. The piece-tempo prior and two voices (after or alongside 4t / 4u)
+
+`pace/v2_tempo.sh` tunes the meter decoder's piece-tempo prior on validation (`meter_v4_gq_pt`,
+the same checkpoint) and measures it on whole pieces, with the two-voice score writer (`_tv`) in
+the demo's configuration. It waits for 4t's tuning and both earlier scoring jobs if still queued
+(5 jobs):
+
+```bash
+bash pace/v2_tempo.sh
+```
+
+| job | what | waits for |
+|---|---|---|
+| `pttests` | the test suites (CPU) | - |
+| `pttune` | `piecetempo meter_v4_gq`: `eval_meter.py --piece-tempo`, then its evaluation | `pttests` |
+| `ptasap` | whole pieces on ASAP: `nl_gq+meter_v4_gq_pt` alone, `bd`; the demo's configuration with `tv`, on both meters | `pttune`; `dctune` if queued |
+| `ptgq` | the same on Gangqinpu's whole pieces | the same |
+| `ptfinal` | Beyer & Dai's metrics, both `paired.md` | `ptasap`, `ptgq`; `dcfinal`, `d2final` if queued |
+
+To bring the results back:
+
+```bash
+cd ~/scratch/dl-proj-2026 && tar czf v2_tempo.tgz outputs/runs/meter_v4_gq_pt/decode.json outputs/runs/meter_v4_gq_pt/eval_meter.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-pt*.out 2>/dev/null; ls -la v2_tempo.tgz
+```
+
+## 4aj. Compound meters in the meter's training (eleventh round)
+
+`pace/v2_compound.sh` fits the tracker's level per stretch on the real tracked beats (ASAP and
+Gangqinpu), trains `meter_v5_lv` (those levels replayed), `meter_v5_cw` (compound meters weighted
+x3) and `meter_v5_lvcw` (both), evaluates them (also on the real recordings), measures them on
+whole pieces with `nl_gq`, and reports them per true time signature (`outputs/meter_ts.md`). It
+waits for the earlier batches' scoring jobs if still queued (6 jobs):
+
+```bash
+bash pace/v2_compound.sh
+```
+
+| job | what | waits for |
+|---|---|---|
+| `cmfit` | tests; `fit_beat_noise.py --levels`, `fit_pm2s_noise.py --from-stored beat_this --levels` (CPU) | - |
+| `cmtrain` | the three meters on one GPU | `cmfit` |
+| `cmtrain2` | resumes them if needed, tunes, evaluates, publishes a better one; `trackers` (the real recordings) | `cmtrain` |
+| `cmasap` | whole pieces on ASAP: `nl_gq` + each new meter | `cmtrain2` |
+| `cmgq` | the same on Gangqinpu's whole pieces | the same |
+| `cmfinal` | Beyer & Dai's metrics, both `paired.md`, `outputs/meter_ts.md` | `cmasap`, `cmgq`; `dcfinal`, `d2final`, `ptfinal` if queued |
+
+To bring the results back:
+
+```bash
+cd ~/scratch/dl-proj-2026 && tar czf v2_compound.tgz configs/beat_noise_levels.json configs/beat_noise_bt_gangqinpu_levels.json outputs/meter_ts.md outputs/meter_ts.json outputs/runs/meter_v5_*/eval_meter.json outputs/runs/meter_v5_*/decode.json outputs/runs/meter_v5_*/config.json outputs/runs/meter_v5_*/log.csv outputs/runs/meter_v5_*/meter_scores_*.json outputs/runs/meter_v4_gq/eval_meter.json outputs/runs/meter_v4_gq/meter_scores_*.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval/*/summary.json outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md outputs/system_eval_gangqinpu/*/summary.json slurm-cm*.out slurm-met_meter_v5_*.log 2>/dev/null; ls -la v2_compound.tgz
+```
+
+## Run order for 4ak-4am: v6 data, our Beat This!, the models retrained
+
+**Step by step, with the exact commands and a "done when" check for each: [V6_RUNBOOK.md](V6_RUNBOOK.md).**
+
+The last rounds build on each other: the models must not train on data or beats from a stage that
+has not run yet (e.g. a meter model on the released Beat This!'s beats when ours is meant). Each
+step after the ones in its "needs" have finished (their jobs gone from `squeue -u $USER`, their
+outputs there); steps that need different things run side by side (PACE allows 50 queued jobs):
+
+| step | command | makes | needs |
+|---|---|---|---|
+| 0 | once on the login node: `pip install yt-dlp pytorch-lightning`, `conda install -c conda-forge fluidsynth`, SoundFonts into `data/raw/soundfonts/` | the tools | - |
+| 1 | `bash pace/v2_data.sh` (4al, stage fetch); and `STAGE=base bash pace/v2_btft.sh` (the base Beat This!, `bt_noasap`: needs no v6 data) | PianoCoRe rows (more PERiScoPe, ATEPP / GiantMIDI-Piano, Aria-MIDI's new works); their YouTube recordings; every Gangqinpu recording; Beat This!'s data without ASAP and `bt_noasap` | - |
+| 2 | `STAGE=build bash pace/v2_data.sh` | the recordings re-transcribed with Transkun; the **v6 data** (`data/processed`, the old kept as `data/processed_pre_v6`); the released Beat This! on every Gangqinpu recording | step 1 |
+| 3a | `STAGE=train bash pace/v2_data.sh` | the v6 labeller `nl_v6` (+ `_large`, `_noaria`) and meter models (`meter_v6*`, on the released Beat This!'s beats: the baseline) | step 2 |
+| 3b | `bash pace/v2_btft.sh` (4am, stage train), with 3a | the v6 data in its format (`data/beat_this_ft`); the base model too if step 1 did not start it (finished or queued, it is kept) | step 2 (it refuses before) |
+| 4 | `STAGE=finetune bash pace/v2_btft.sh` | the plain and multi-task fine-tunes, each on every fold and with each fold left out (10 models) | step 3b, `bt_noasap` (not 3a) |
+| 5 | `STAGE=use bash pace/v2_btft.sh` | both trackers' beats of every training performance (cross-fitted) and of the test recordings; `meter_v6_ft`, `meter_v6_ftm` trained on them; whole pieces | step 4; step 3a's `nl_v6` for its whole-piece scores |
+
+- The order with the most side by side: step 1 with the base model; step 2; 3a with 3b; step 4 as soon
+  as 3b and the base model are done (3a may still be training); step 5 once step 4 and 3a's `nl_v6` are.
+  One after another the steps take 7-8 days; this way about 5.
+- The labeller is trained once (3a): it never reads tracked beats (it trains on score grids with simulated
+  tracker timing), so `nl_v6` serves all three trackers; the meter model is retrained for each.
+- 4ak (`pace/v2_render.sh`, the released Beat This! on renders) is a separate experiment, not a step of this order.
+- The results to compare at the end (`outputs/system_eval/paired.md`, the Gangqinpu one too): `nl_v6 + meter_v6`
+  (released tracker) against `nl_v6 + meter_v6_ft` (`_btft`) and `nl_v6 + meter_v6_ftm` (`_btftm`); the
+  tracker alone: `nl_gq_mc + meter_v4_gq` on each one's beats; and `nl_v6_noaria + meter_v6_noaria` for Aria-MIDI.
+- **PM2S, the tracker to beat** (rounds 11-14's results, docs/experiments.md): round 9's `pm2s_hos` with
+  `meter_v4_gq_pmhs` beat the release by 2.33 MUSTER on real ASAP and 0.33 on Gangqinpu. Step 3a measures
+  it on the v6 data beside the Beat This! systems (jobs `mpmtrack`, `mpm`, `mpmres`, `mpmeval`, 4al):
+  `nl_v6 + meter_v6_pmhs` (the v6 meter for PM2S's beats), `nl_v6 + meter_v4_gq_pmhs` and
+  `nl_gq_mc + meter_v4_gq_pmhs`, all on PM2S's beats (`_pm_rpm_hos`). A fine-tuned Beat This! has to beat
+  these, not only the release.
+
+**Queued all at once** (`AFTER=<Slurm dependency>`: a stage's jobs that wait for nothing wait for that
+instead, and its checks that the earlier stage finished are left to the jobs). Once step 2 is queued,
+steps 3a-5 can be queued behind it, each stage behind the jobs it needs, so nothing waits for anyone to
+log in:
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }  && [ -n "$(ids dtrack)" ] && [ -n "$(ids drebuild)" ]  && AFTER=afterok:$(ids dtrack) STAGE=train bash pace/v2_data.sh  && AFTER=afterok:$(ids drebuild) bash pace/v2_btft.sh  && AFTER=afterok:$(ids btexport) STAGE=finetune bash pace/v2_btft.sh  && AFTER=afterany:$(ids ftres):$(ids ftmres):$(ids mresume) STAGE=use bash pace/v2_btft.sh  && squeue -u "$USER"
+```
+
+A stage whose `afterok` job fails is cancelled with it (`--kill-on-invalid-dep`), not left waiting.
+
+## 4ak. Rendered beats: Beat This! on renders of every training performance
+
+`pace/v2_render.sh` gives every meter-model training performance with no recording Beat This!'s
+real beats of a render of it (FluidSynth and a sampled piano, `src/render.py`), in place of the
+simulated tracker, and trains two meter models on them. Once, on the login node:
+
+```bash
+module load anaconda3 && conda activate dl-proj && conda install -y -c conda-forge fluidsynth
+mkdir -p data/raw/soundfonts   # copy the SoundFonts there: MuseScore's "MS Basic.sf3", Salamander's .sf2, ...
+bash pace/v2_render.sh         # 8 jobs, the queue empty
+```
+
+| job | what | waits for |
+|---|---|---|
+| `rrtests` | FluidSynth and every SoundFont render; the tests; the renders against MAESTRO's recordings (`outputs/render_check/render_check.md`) | - |
+| `rrtrack0`-`2` | a third each of the training performances rendered and tracked (ASAP by its held-out fold model), saved as they go | `rrtests` |
+| `rrmeter`, `rrmeter2` | the shards joined; `meter_v4_gq_rb` (recordings' or renders' beats only) and `meter_v4_gq_rbm` (half of the draws) trained, tuned, evaluated | the shards (finished or not) |
+| `rreval` | both with the real beats of Gangqinpu's test recordings; whole pieces, ASAP and Gangqinpu, against `meter_v4_gq` (labeller `nl_gq_mc` with its beat decoding) | `rrmeter2` |
+| `rrfinal` | Beyer & Dai's metrics, both `paired.md` | `rreval` |
+
+A shard that ran out of time: `STAGE=track bash pace/v2_render.sh` (the shards go on where they stopped).
+Read `render_check.md` first: a SoundFont whose renders do not track like the recordings should be left out.
+
+To bring the results back:
+
+```bash
+cd ~/scratch/dl-proj-2026 && tar czf v2_render.tgz outputs/render_check data/processed/meter/tracked_report_render.json outputs/runs/meter_v4_gq_rb*/config.json outputs/runs/meter_v4_gq_rb*/log.csv outputs/runs/meter_v4_gq_rb*/eval_meter.json outputs/runs/meter_v4_gq_rb*/decode.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-rr*.out 2>/dev/null; ls -la v2_render.tgz
+```
+
+## 4al. v6 data: a larger, balanced classical side, and the models retrained (larger ones too)
+
+`pace/v2_data.sh` grows the classical half of the training data without overfitting by work or by
+performance, then retrains the labeller and meter model on it, base and large, two seeds for the
+meter model. Steps 1, 2 and 3a of the run order above; `pace/v2_btft.sh` (4am) then exports this data, its
+downloaded recordings included, for Beat This!. Once, on the login node: `pip install yt-dlp`.
+
+```bash
+bash pace/v2_data.sh                  # stage 1, fetch (7 jobs)
+STAGE=build bash pace/v2_data.sh      # stage 2, re-transcription and the rebuild (4 jobs)
+STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces (12 jobs with the PM2S arm)
+STAGE=pm2s bash pace/v2_data.sh       # the PM2S arm alone (4 jobs), if stage 3 went in without it
+COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
+```
+
+- **More classical data** (PianoCoRe, best-aligned, never a Beyer & Dai test work): PERiScoPe up to 30
+  performances per work (`periscope_more`, ~10,400 more, 776 h); ATEPP and GiantMIDI-Piano (`atepp`,
+  ~4,700, 390 h, 794 works), their recordings fetched from YouTube (`scripts/fetch_pianocore_audio.py`)
+  and re-transcribed with Transkun V2 (`scripts/retranscribe_pianocore.py`: the original transcription
+  keeps giving the score map, ours becomes the input; a recording that does not match is dropped).
+- **Aria-MIDI's new works** (`aria`, ~220 works no other source has, 10 performances each, ~63 h): its
+  own transcriptions as they are (no recordings are linked), source `aria_real`, never given the
+  Transkun-like noise. `nl_v6_noaria` / `meter_v6_noaria` train without them (`--exclude-sources aria_real`),
+  to see what they bring.
+- **Every Gangqinpu training recording** (17.6k; 3,000 before): real tracked beats, real pop audio.
+- **Against overfitting:** splits by work across every source, and the new sources never add to
+  `test_periscope`; at most 30 performances per work over all sources, different pianists first;
+  every work weighed as one performance in training (meter `--balance piece`, labeller `--piece-balance`).
+- **Models:** `nl_v6`, `nl_v6_large`, `nl_v6_noaria`; `meter_v6` (+ `_s1`), `meter_v6_large` (+ `_s1`), `meter_v6_ne`, `meter_v6_noaria`
+  (note encoder). Not published (`PUBLISH=0`) until compared: whole pieces against `nl_gq_mc + meter_v4_gq`.
+- **The PM2S arm** (stage 3, when `outputs/runs/pm2s_hos/best.pt` is here): PM2S (`pm2s_hos`) on the v6
+  training data's notes (`mpmtrack`), `meter_v6_pmhs` trained for its beats (`mpm`, `mpmres`: round 9's
+  `meter_v4_gq_pmhs` recipe, 80k steps), whole pieces on PM2S's beats (`mpmeval`). It needs
+  `outputs/runs/pm2s_hos/best.pt`, `configs/beat_noise_pm2s_hos.json` and `outputs/runs/meter_v4_gq_pmhs/best.pt`
+  (trained on Michael's account: copied in). If stage 3 went in without them, `STAGE=pm2s` adds only the arm,
+  behind the stage 3 jobs still queued (`mtests`, `mresume`, found by name), and makes a pending `mfinal`
+  wait for it too (`scontrol update`; with none pending it submits one).
+- The current `data/processed` is kept as `data/processed_pre_v6`.
+
+To bring the results back:
+
+```bash
+cd ~/scratch/dl-proj-2026 && tar czf v2_data.tgz data/raw/pianocore/atepp/audio/fetch_report.json data/raw/pianocore/atepp_tk/retranscribe_report.json data/processed/report.json data/processed/meter/*report*.json outputs/runs/*_v6*/config.json outputs/runs/*_v6*/log.csv outputs/runs/*_v6*/eval_*.json outputs/system_eval/results.md outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/paired.md slurm-d*.out slurm-m*.out 2>/dev/null; ls -la v2_data.tgz
+```
+
+## 4am. Our Beat This!: retrained without ASAP, fine-tuned on piano, plain and multi-task, cross-fitted
+
+`pace/v2_btft.sh` retrains Beat This! from scratch on its published data without ASAP, fine-tunes it on
+the v6 data (classical and modern, recordings and renders, the four cells balanced) in two versions,
+cross-fitted so the meter model's training beats come from a model that never heard the piece, then
+retrains the meter model on each version's beats. Run it as steps 3b, 4 and 5 of the run order above.
+
+- **Plain** (`bt_ft`) and **multi-task** (`bt_ftm`, `src/bt_multitask.py`: also learning each frame's
+  time signature from the score alignment, which fixes the notated beat level; the head is dropped
+  after training): the same base, data, folds and recipe otherwise.
+- Each: a model on every fold (`*_full`: tracks the test recordings, would serve the demo) and one
+  leaving each fold out (`*_fold0`-`3`: the training performances' beats, each piece by the model that
+  never heard it).
+- Fine-tuning data (`scripts/export_beat_this.py`): ASAP (renders, its MAESTRO recordings), PianoCoRe
+  (PERiScoPe and Aria-MIDI renders, ATEPP / GiantMIDI-Piano's downloaded recordings), Gangqinpu
+  (recordings, renders); never a test piece; folds by piece. Recordings count twice as much as
+  renders (`--shares`): renders add pieces with no recording, but the meter model's training beats of
+  those pieces (PERiScoPe, clean ASAP, Aria-MIDI: about 40% of its draws) come from renders, so the
+  tracker must not become better on renders than on recordings.
+- Once, on the login node: FluidSynth and the SoundFonts as for 4ak, and `pip install pytorch-lightning`.
+  Space: ~108 GB for Beat This!'s data without ASAP (`EXCLUDE="asap,harmonix"`: ~63 GB) plus ~25 GB.
+
+```bash
+bash pace/v2_btft.sh                    # stage 1, train (4 jobs): refuses before pace/v2_data.sh's build
+STAGE=finetune bash pace/v2_btft.sh     # stage 2, the 10 fine-tunes (8 jobs)
+STAGE=use bash pace/v2_btft.sh          # stage 3, beats, meter models, whole pieces (8 jobs)
+# compute nodes without internet: fetch on the login node first (tmux), then FETCHED=1 bash pace/v2_btft.sh
+python scripts/fetch_beat_this_data.py --exclude asap
+```
+
+| job | what | waits for |
+|---|---|---|
+| `btfetch` | the tests; Beat This!'s published data without ASAP (`scripts/fetch_beat_this_data.py`) | - |
+| `btexport` | the v6 data in its format, K = 4 folds by piece, recordings twice the weight of renders, each beat's time signature (`.meter`) for the multi-task version (`export_report.json`: the mix and each fold model's hours per cell) | - |
+| `btbase`, `btbase2` | Beat This! from scratch without ASAP, its recipe (`bt_noasap`) | `btfetch` |
+| `ftfull`, `ft01`, `ft23`, `ftres` (stage 2) | `bt_ft_full`, `bt_ft_fold0`-`3`; any not finished resumed | stage 1 |
+| `ftmfull`, `ftm01`, `ftm23`, `ftmres` | the same for the multi-task `bt_ftm_*` | stage 1 |
+| `btprep` (stage 3) | both model sets (`outputs/beat_this/bt_ft*/models.json`); Gangqinpu's recordings tracked by both, the evaluation's by both full models (tags `ft`, `ftm`); renders against recordings for the released tracker and both new ones (`outputs/render_check_*/render_check.md`: read them before trusting `meter_v6_ft*`, whose rendered training beats should be no cleaner than real ones) | stage 2 |
+| `bttrack0`-`2` | every training performance rendered once and tracked by both sets, each piece by its fold's models | `btprep` |
+| `btmeter`, `btmeter2` | `meter_v6_ft`, `meter_v6_ftm` (the v6 recipe, each on its tracker's beats only) | the shards |
+| `bteval`, `btfinal` | whole pieces (ASAP real, Gangqinpu): `nl_v6 + meter_v6_ft` on `bt_ft`'s beats (`_btft`), `nl_v6 + meter_v6_ftm` on `bt_ftm`'s (`_btftm`); the release `nl_gq_mc + meter_v4_gq` on each one's beats (the tracker alone); Beyer & Dai's metrics | `btmeter2` |
+
+To bring the results back:
+
+```bash
+cd ~/scratch/dl-proj-2026 && tar czf v2_btft.tgz data/beat_this_ft/export_report.json data/beat_this_ft/pieces.json outputs/beat_this/*/status.json outputs/beat_this/*/metrics.csv outputs/beat_this/bt_ft*/models.json outputs/beat_this/bt_ft*/eval_beats_*.json data/processed/meter/tracked_report*ft*.json outputs/runs/meter_v6_ft*/config.json outputs/runs/meter_v6_ft*/log.csv outputs/runs/meter_v6_ft*/eval_meter.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-bt*.out slurm-ft*.out 2>/dev/null; ls -la v2_btft.tgz
+```
+
 ## 4w. The pilot: every idea at small scale (before 4v)
 
 Before any full-scale run, `pace/v2_pilot.sh` tries each idea for beating the release cheaply, and

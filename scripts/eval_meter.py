@@ -112,7 +112,11 @@ LOCAL_SEARCH = {  # with --local-tempo: local tempo consistency (src/meter.py lo
     "local_weight": [0.0, 0.25, 0.5, 1.0, 2.0, 4.0],
     "local_sigma": [0.15, 0.25, 0.4],
 }
-VAL_GANGQINPU = {"gangqinpu": "val_gangqinpu"}   # --local-tempo also tunes on Gangqinpu's validation (when built)
+PIECE_SEARCH = {  # with --piece-tempo: the piece's own tempo (src/meter.py piece_tempo_logprior)
+    "piece_weight": [0.0, 0.5, 1.0, 2.0, 5.0, 10.0],
+    "piece_sigma": [0.1, 0.15, 0.25, 0.35, 0.5],
+}
+VAL_GANGQINPU = {"gangqinpu": "val_gangqinpu"}   # --local-tempo / --piece-tempo also tune on Gangqinpu's validation
 TS_PRIOR_SEARCH = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0]   # with --ts-prior: the time-signature prior's weight
 TS_PRIOR_SOURCES = ("train", "train_periscope", "train_gangqinpu")   # its written scores (src/meter.py ts_logprior)
 LEVEL_SEARCH = {  # with --level: the piece's note-value level (src/meter.py choose_level)
@@ -131,8 +135,8 @@ def tracked(perf: dict, k: int, noise, seed: int = SEED) -> tuple[np.ndarray, np
     """The beats the system gets for a performance: the real tracker's, else the simulated one."""
     if perf.get("beats") is not None:
         return np.asarray(perf["beats"][0], np.float64), np.asarray(perf["beats"][1], bool)
-    gt = perf["gt"]
-    bt, bd = noise(gt["t"], gt["down"], np.random.default_rng((seed, k)))
+    from src.meter import noisy_beats
+    bt, bd = noisy_beats(noise, perf["gt"], np.random.default_rng((seed, k)))
     return np.asarray(bt, np.float64), np.asarray(bd, bool)
 
 
@@ -201,6 +205,38 @@ def tune_local(groups: list, cfg: DecodeConfig, rounds: int = 2) -> tuple[Decode
                   select([score(p, lp, b, cur)])) for name, p, lp, b in groups}
     info = {"local_select_off": start, "local_select_tuned": value(cur), "local_configs_tried": len(cache),
             "local_per_source": per}
+    return cur, info
+
+
+def tune_piece(groups: list, cfg: DecodeConfig, rounds: int = 2) -> tuple[DecodeConfig, dict]:
+    """Coordinate search of the piece-tempo prior (PIECE_SEARCH) on the validation performances,
+    every other setting kept as tuned. Scored by the selection score (a stretch written at double
+    the note values has twice the bar lines: downbeat F and time-signature accuracy see it); ties
+    go to the prior off. The right level (level_ok) and beat F on record, per source."""
+    cache = {}
+
+    def scores(c: DecodeConfig):
+        key = tuple(sorted(c.to_dict().items()))
+        if key not in cache:
+            cache[key] = [score(p, lp, b, c) for _, p, lp, b in groups]
+        return cache[key]
+
+    def value(c: DecodeConfig) -> float:
+        return select(scores(c))
+    off = DecodeConfig(**{**cfg.to_dict(), "piece_weight": 0.0})
+    cur = off
+    for _ in range(rounds):
+        for name, options in PIECE_SEARCH.items():
+            best = max(options, key=lambda v: (round(value(DecodeConfig(**{**cur.to_dict(), name: v})), 6),
+                                               -abs(v - getattr(DecodeConfig(), name))))
+            cur = DecodeConfig(**{**cur.to_dict(), name: best})
+
+    def summary(c):
+        return {name: {"select": select([s]), "level_ok": nanmean([x["level_ok"] for x in s]),
+                       "beat_f": nanmean([x["beat_f"] for x in s])}
+                for (name, *_), s in zip(groups, scores(c))}
+    info = {"piece_select_off": value(off), "piece_select_tuned": value(cur), "piece_configs_tried": len(cache),
+            "piece_per_source": {"off": summary(off), "tuned": summary(cur)}}
     return cur, info
 
 
@@ -286,6 +322,9 @@ def main(argv=None):
     ap.add_argument("--local-tempo", action="store_true",
                     help="tune the local tempo consistency term (src/meter.py local_tempo_logprior) on validation, "
                          "Gangqinpu's included, on top of decode.json's settings (or --decode-from's)")
+    ap.add_argument("--piece-tempo", action="store_true",
+                    help="tune the piece-tempo prior (src/meter.py piece_tempo_logprior) on validation, Gangqinpu's "
+                         "included, on top of decode.json's settings (or --decode-from's)")
     ap.add_argument("--ts-prior", action="store_true",
                     help="tune the time-signature prior's weight (src/meter.py ts_logprior: the training scores' meters) "
                          "on validation, Gangqinpu's included, on top of decode.json's settings (or --decode-from's)")
@@ -305,6 +344,8 @@ def main(argv=None):
                          "configs/beat_noise_pm2s.json for a model trained for PM2S")
     ap.add_argument("--tracker", choices=("beat_this", "pm2s"), default="beat_this",
                     help="the beats at test: Beat This!'s (simulated, or recorded on real), or PM2S on the notes")
+    ap.add_argument("--real-tracker", default="beat_this",
+                    help="--real-tracked: which stored beats (beat_this_<tag>: our fine-tuned Beat This!, scripts/track_meter_data.py --models)")
     ap.add_argument("--real-tracked", action="store_true",
                     help="Beat This!'s real beats stored for the condition (track_meter_data.py), its performances "
                          "that have them only: <condition>_real")
@@ -355,11 +396,11 @@ def main(argv=None):
     dfile = run / "decode.json"
     if args.level and model is None:
         raise SystemExit("--level needs a model (the oracle's grids are at the right level already)")
-    if (args.tune or args.level or args.local_tempo or args.ts_prior) and model is None:
-        raise SystemExit("--tune, --level, --local-tempo and --ts-prior need a model")
-    if args.tune or args.level or args.local_tempo or args.ts_prior:
+    if (args.tune or args.level or args.local_tempo or args.piece_tempo or args.ts_prior) and model is None:
+        raise SystemExit("--tune, --level, --local-tempo, --piece-tempo and --ts-prior need a model")
+    if args.tune or args.level or args.local_tempo or args.piece_tempo or args.ts_prior:
         groups = val_groups(model, data, tune_noise, device, args.tune_periscope, max_perfs=args.tune_max, aux_of=aux_of,
-                            extra=VAL_GANGQINPU if (args.local_tempo or args.ts_prior) else None)
+                            extra=VAL_GANGQINPU if (args.local_tempo or args.piece_tempo or args.ts_prior) else None)
         if args.tune:
             cfg, info = tune(groups, tempo=args.tempo_prior)
             print(f"decoder tuned on validation ({info['validation']}): selection score {info['select_default']:.3f} "
@@ -367,8 +408,8 @@ def main(argv=None):
         else:
             src = Path(args.decode_from) if args.decode_from else dfile
             if not src.exists():
-                raise SystemExit(f"--level / --local-tempo / --ts-prior without --tune start from a tuned decoder: {src} not found "
-                                 "(--decode-from)")
+                raise SystemExit(f"--level / --local-tempo / --piece-tempo / --ts-prior without --tune start from a "
+                                 f"tuned decoder: {src} not found (--decode-from)")
             prev = json.loads(src.read_text())
             cfg, info = DecodeConfig.from_dict(prev["decode"]), {k: v for k, v in prev.items() if k != "decode"}
             info["decode_from"] = str(src)
@@ -387,6 +428,12 @@ def main(argv=None):
             print(f"local tempo tuned on validation ({ {n: len(p) for n, p, _, _ in groups} }): selection score "
                   f"{tinfo['local_select_off']:.4f} -> {tinfo['local_select_tuned']:.4f} (local_weight {cfg.local_weight}, "
                   f"local_sigma {cfg.local_sigma}); per source (off, on): {tinfo['local_per_source']}", flush=True)
+        if args.piece_tempo:
+            cfg, pinfo = tune_piece(groups, cfg)
+            info.update(pinfo)
+            print(f"piece tempo tuned on validation ({ {n: len(p) for n, p, _, _ in groups} }): selection score "
+                  f"{pinfo['piece_select_off']:.4f} -> {pinfo['piece_select_tuned']:.4f} (piece_weight {cfg.piece_weight}, "
+                  f"piece_sigma {cfg.piece_sigma}); per source: {pinfo['piece_per_source']}", flush=True)
         if args.ts_prior:
             prior = ts_logprior(load(data, s) for s in TS_PRIOR_SOURCES)
             if not prior:
@@ -426,7 +473,7 @@ def main(argv=None):
         real = None
         if args.real_tracked:
             from scripts.track_meter_data import tracked_path
-            real = load_beats(tracked_path(data / "meter", CONDITIONS[cond_name], "beat_this"))
+            real = load_beats(tracked_path(data / "meter", CONDITIONS[cond_name], args.real_tracker))
             perfs = [p for p in perfs if perf_key(p) in real]
             if not perfs:
                 print(f"skip {cond_name}: no Beat This! beats stored for {CONDITIONS[cond_name]} (track_meter_data.py)")
@@ -485,7 +532,8 @@ def main(argv=None):
         res["decoder_version"] = DECODER_VERSION
         res["ts_confusion"] = [[a, b, n] for (a, b), n in confusion.most_common(25)]
         res["refined"] = {k: v / len(perfs) for k, v in refined.items()}   # anchors moved / added per performance
-        res["tracker"] = args.tracker + ("_real" if real is not None else "")
+        tracker = args.real_tracker if real is not None and args.real_tracker != "beat_this" else args.tracker
+        res["tracker"] = tracker + ("_real" if real is not None else "")
         if aux_of is not None:
             res["aux"] = "pm2s"
         if pm2s is not None:

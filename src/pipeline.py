@@ -137,7 +137,8 @@ def playback_qpm(score, seconds: float | None) -> float | None:
 
 
 def engrave(tokens: list[str], out: Path, res: "Result", seconds: float | None = None,
-            glissandi: list | None = None, stems: bool = False, pkspell: bool = False,
+            glissandi: list | None = None, stems: bool = False, two_voices: bool = False,
+            tempo: dict | None = None, pkspell: bool = False,
             engraving: bool = False, swing: str | None = None) -> dict:
     """Tokens -> ``out``/score.musicxml and score.mid (``res.files``; failures in ``res.errors``).
     ``seconds``: the performance's length, which sets the score MIDI's tempo (``playback_qpm``; the
@@ -148,16 +149,25 @@ def engrave(tokens: list[str], out: Path, res: "Result", seconds: float | None =
     MIDI plays grace notes and rolled chords as written (src/playback.py: "graces_played",
     "rolled_chords_played"), which music21's MIDI export alone does not. ``stems``: the higher
     voice's stems up, the others' down where a staff has two voices (src/readable.py stem_voices;
-    "stems_set": how many measures). ``pkspell``: the key signature and every note's spelling from
-    PKSpell (src/pkspell.py respell). ``engraving``: clefs from each staff's range and every
+    "stems_set": how many measures). ``two_voices``: two voices to a staff at most, ordered by pitch
+    (src/preprocessing/detokenize.py _two_voices); the score MIDI is written without (it plays a held
+    note once, where music21's MIDI export would strike a tied note of a chord again). ``tempo``
+    (src/tempo.py score_tempo, v2's grid): its "marks" and "words" printed in the MusicXML
+    ("tempo_marks_printed": how many), and the score MIDI played at its tempo per bar
+    ("playback_tempo": "grid") instead of at the one ``playback_qpm`` ("constant"). ``pkspell``: the
+    key signature and every note's spelling from PKSpell (src/pkspell.py respell). ``engraving``: clefs from each staff's range and every
     one-voice note's stem by the engraver's rule (src/readable.py engrave_score). ``swing``: the
     piece was written straight from swung playing (src/swing.py): its marking over the first bar."""
     import music21 as m21
     from .preprocessing.detokenize import tokens_to_musicxml, tokens_to_score
     report = {}
     deco = None
-    if glissandi or stems or pkspell or engraving or swing:
+    marks = (tempo or {}).get("marks") or []
+    if glissandi or stems or marks or pkspell or engraving or swing:
         def deco(score):
+            if marks:   # the marks and the words (rit., accel., a tempo)
+                from .tempo import print_marks
+                report["tempo_marks_printed"] = print_marks(score, marks, (tempo or {}).get("words"))
             if glissandi:
                 from .glissando import decorate
                 report["glissandi_drawn"] = decorate(score, glissandi)
@@ -177,20 +187,32 @@ def engrave(tokens: list[str], out: Path, res: "Result", seconds: float | None =
                     first.insert(0, m21.expressions.TextExpression(MARKINGS.get(swing, "Swing")))
     try:
         res.files["musicxml"] = Path(tokens_to_musicxml(tokens, str(out / "score.musicxml"), report=report,
-                                                        decorate=deco))
+                                                        decorate=deco, two_voices=two_voices))
         for clip in (False, True):  # clip notes to their bars if the plain export fails
             try:
+                # the score MIDI from the one-voice-per-slot writer: it plays a held note once (music21's MIDI
+                # export would strike a note of a chord again where the two-voice writer ties it into the next)
                 score = tokens_to_score(tokens, clip=clip)
                 qpm = playback_qpm(score, seconds)
+                bars = (tempo or {}).get("bars")
                 from .playback import realize   # grace notes and rolled chords as written (src/playback.py)
-                report.update(realize(score, qpm))
+                if bars:
+                    from .tempo import qpm_at
+                    report.update(realize(score, lambda off: qpm_at(bars, off)))
+                else:
+                    report.update(realize(score, qpm))
                 if glissandi:
                     from .glissando import decorate
                     decorate(score, glissandi, playback=True)
                 report["playback_qpm"] = None if qpm is None else round(qpm, 1)
-                if qpm:
+                if bars:   # each bar in the time the performer took for it (src/tempo.py)
+                    from .tempo import play_bars
+                    play_bars(score, bars)
+                    report["playback_tempo"] = "grid"
+                elif qpm:
                     first = score.parts[0].getElementsByClass(m21.stream.Measure).first()
                     first.insert(0, m21.tempo.MetronomeMark(number=round(qpm, 1)))
+                    report["playback_tempo"] = "constant"
                 score.write("midi", fp=str(out / "score.mid"))
                 res.files["score_midi"] = out / "score.mid"
                 break
@@ -606,14 +628,16 @@ class V2Pipeline(_FrontEnd):
                  device: str = "auto", window_notes: int = 128, delete_above: float = DELETE_ABOVE,
                  tidy: bool = False, glissando: bool = False, timing_check: bool = False,
                  readable: bool = False, fix_jumps: bool = False, timing_beats: bool = False,
-                 beat_decode: bool = False, pkspell: bool = False, engraving: bool = False, swing: bool = False,
+                 beat_decode: bool = False, two_voices: bool = False, tempo_marks: bool = False,
+                 grid_tempo: bool = True, pkspell: bool = False, engraving: bool = False, swing: bool = False,
                  dur_chooser: bool = False, one_meter: float | None = None, refine: float = 0.0,
                  simplicity: float = 0.0, simplify: bool = False):
         """``glissando``: find glissandos in the notes (src/glissando.py) and write each as its first
         and last note joined by a "gliss." line, not as the run of notes. ``timing_check``: a note
         written on a triplet position but played on a straight eighth or sixteenth is moved there
         (src/timing.py). ``readable``: rests of a 16th or less closed, overlaps of a 16th or less
-        trimmed, stems by voice (src/readable.py). ``fix_jumps``: a bar the meter model's decoder
+        trimmed, stems by voice (src/readable.py). ``two_voices``: the score written with two voices to a
+        staff at most, ordered by pitch (src/preprocessing/detokenize.py _two_voices). ``fix_jumps``: a bar the meter model's decoder
         stretched with a jump is shortened instead (src/readable.py fix_jumps). ``timing_beats``: a
         beat whose timing fits straight sixteenths better than the labeller's triplets is written
         straight (src/timing.py check_beats). ``beat_decode``: the labeller's splits of the quarter
@@ -624,7 +648,11 @@ class V2Pipeline(_FrontEnd):
         saved next to the labeller; without one, the likeliest as before). ``one_meter``: one meter
         per piece (src/meter.py consistent_meter) at this share, where the meter's decode.json has
         none (None: as decode.json says). All off by default:
-        the scoring script measures each as its own system."""
+        the scoring script measures each as its own system. ``tempo_marks``: tempo marks from the
+        grid printed in the MusicXML (src/tempo.py; off by default, so the scored MusicXML stays as
+        the benchmark's references write it, without tempo). ``grid_tempo``: the score MIDI played at
+        the grid's tempo bar by bar, in step with the performance (on by default; off: one tempo for
+        the whole piece, playback_qpm)."""
         from .labeller import load_labeller
         from .meter import DecodeConfig, load_meter
         from .notelabels import LabelSpace
@@ -661,12 +689,15 @@ class V2Pipeline(_FrontEnd):
         self.readable = bool(readable)
         self.timing_beats = bool(timing_beats)
         self.fix_jumps = bool(fix_jumps)
+        self.two_voices = bool(two_voices)
         self.pkspell = bool(pkspell)       # key and spellings from PKSpell (src/pkspell.py)
         self.engraving = bool(engraving)   # clefs by range, one-voice stems by the engraver's rule (src/readable.py)
         self.swing = bool(swing)           # swung playing written straight under a swing marking (src/swing.py)
         from .beat_decode import BeatDecode
         self.beat_params = BeatDecode.load(labeller_ckpt.parent)   # None: not tuned for this labeller
         self.beat_decode = bool(beat_decode)
+        self.tempo_marks = bool(tempo_marks)
+        self.grid_tempo = bool(grid_tempo)
         from .dur_chooser import DurChooser
         self.dur_chooser = DurChooser.load(labeller_ckpt.parent, self.device) if dur_chooser else None
         self.dur_chooser_missing = bool(dur_chooser) and self.dur_chooser is None
@@ -836,6 +867,16 @@ class V2Pipeline(_FrontEnd):
             gl = attach(glissandi, notes_out, grid, [ts for ts, _ in bars])
         piece = Window(bars=bars, opens_with_bar=opens, start_pos=Fraction(0) if opens else None)
         tokens = render(piece, notes_out)
+        tempo = None
+        bar_q = np.asarray(grid.get("bar_q", []), np.float64)
+        if (self.grid_tempo or self.tempo_marks) and notes_out and len(bar_q):
+            from .tempo import score_tempo
+            # the score's offsets count from its first bar line (a pickup's notes keep their place in
+            # the bar); the demo's playback bar counts from the first written note
+            first = min(float(bar_q[min(p.bar, len(bar_q) - 1)]) + float(p.pos) for p in notes_out)
+            tempo = score_tempo(grid, float(bar_q[0]), [ts for ts, _ in bars], first, marks=self.tempo_marks)
+            if tempo is not None and not self.grid_tempo:
+                tempo = {**tempo, "bars": None, "follow": None}
         own = int(sum(int((it["roles"] == 0).sum()) for it in items)) - int(skip.sum())
         kept = len(notes_out) - sum(g.get("written", 0) for g in gl)
         return tokens, {"windows": len(windows), "notes_kept": kept, "notes_deleted": own - kept,
@@ -850,14 +891,15 @@ class V2Pipeline(_FrontEnd):
                         "swing": swing_kind, "swing_written_straight": swung,
                         "simplicity": self.simplicity, "lengths_simplified": simplified,
                         "dur_chooser": self.dur_chooser is not None, "dur_chooser_missing": self.dur_chooser_missing,
-                        "follow": follow_map(grid, notes_out)}
+                        "follow": follow_map(grid, notes_out), "tempo": tempo}
 
     # ------------------------------------------------------------------ all of it
     def run(self, src: str | Path, out_dir: str | Path, progress: Progress = _noop, beats: tuple | None = None,
             beat_checkpoint: str = "final0", delete_above: float | None = None, tidy: bool | None = None,
             beat_source: str = "beat_this", glissando: bool | None = None, timing_check: bool | None = None,
             readable: bool | None = None, fix_jumps: bool | None = None, timing_beats: bool | None = None,
-            beat_decode: bool | None = None, grid_given=None, logp_fn=None, **_) -> Result:
+            beat_decode: bool | None = None, two_voices: bool | None = None, grid_given=None, logp_fn=None,
+            **_) -> Result:
         """``beats``: (times, down) in the input's seconds, given instead of tracking them.
         ``grid_given``: the grid from elsewhere instead of the meter model's (a dict, or a function
         (notes, beats) -> dict or None: src/grid_sources.py); ``logp_fn``: see ``grid``.
@@ -865,7 +907,7 @@ class V2Pipeline(_FrontEnd):
         each ASAP test piece the cross-validation model that never heard it). ``beat_source``:
         beat_this (the recording; a MIDI input rendered to audio first) or pm2s (PM2S on the notes:
         the MIDI, or the transcription of a recording). ``glissando``, ``timing_check``, ``timing_beats``, ``beat_decode``, ``readable``,
-        ``fix_jumps``: the pipeline's settings if None."""
+        ``fix_jumps``, ``two_voices``: the pipeline's settings if None."""
         if beat_source not in BEAT_SOURCES:
             raise ValueError(f"beat_source must be one of {BEAT_SOURCES}, not {beat_source!r}")
         from collections import Counter
@@ -954,13 +996,15 @@ class V2Pipeline(_FrontEnd):
                 grid = grid2
                 tokens, counts = self.label(notes, pedal, grid, progress, **lab_kw)
         gl = counts.pop("glissandi")
+        tempo = counts.pop("tempo")
         timing["score_s"] = round(time.perf_counter() - t, 1)
         res.tokens = tokens
         (out / "tokens.txt").write_text(" ".join(tokens))
         files["tokens"] = out / "tokens.txt"
         progress("engrave", 0.0, "writing MusicXML")
         export = engrave(tokens, out, res, float(notes[:, OFFSET].max() - notes[:, ONSET].min()), glissandi=gl,
-                         stems=counts["readable"], pkspell=self.pkspell, engraving=self.engraving,
+                         stems=counts["readable"], two_voices=self.two_voices if two_voices is None else bool(two_voices),
+                         tempo=tempo, pkspell=self.pkspell, engraving=self.engraving,
                          swing=counts.get("swing"))
         written = counts.pop("bar_ts")  # the score's bars (the grid's, up to the bar the music ends in)
         ts = Counter(written)
@@ -978,7 +1022,14 @@ class V2Pipeline(_FrontEnd):
                      "glissandi_found": len(found),
                      "glissandi": [{k: v for k, v in g.items() if k not in ("start", "end", "inner")}
                                    | {"bar": int(g["start"][0]) + 1} for g in gl],
-                     "playback_qpm": export.get("playback_qpm"), **timing}
+                     "playback_qpm": export.get("playback_qpm"),
+                     "playback_tempo": export.get("playback_tempo"),
+                     # the printed marks (bar numbers from 1) and the score MIDI's clock -> the score
+                     "tempo_marks": [{"bar": m["bar"] + 1, "unit": m["unit"], "value": m["value"], "qpm": m["qpm"]}
+                                     for m in (tempo or {}).get("marks") or []],
+                     "tempo_words": [{"bar": w["bar"] + 1, "text": w["text"]} for w in (tempo or {}).get("words") or []],
+                     "score_follow": (tempo or {}).get("follow") if export.get("playback_tempo") == "grid" else None,
+                     **timing}
         (out / "result.json").write_text(json.dumps({"stats": res.stats, "errors": res.errors,
                                                      "files": {k: str(v) for k, v in files.items()}}, indent=1))
         return res

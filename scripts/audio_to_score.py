@@ -20,8 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.pipeline import BEAT_SOURCES, GUARD_MARGIN, MODES, ScorePipeline, V2Pipeline  # noqa: E402
-from src.release import (DELETE_ABOVE, DELETE_ABOVE_MIDI, DUR_CHOOSER, GLISSANDO, ONE_METER, READABLE, SWING,  # noqa: E402
-                         TIDY, default_path, rule_settings)
+from src.release import (DELETE_ABOVE, DELETE_ABOVE_MIDI, DUR_CHOOSER, GLISSANDO, GRID_TEMPO, ONE_METER,  # noqa: E402
+                         READABLE, SWING, TEMPO_MARKS, TIDY, TWO_VOICES, default_path, rule_settings)
 
 
 def main():
@@ -53,6 +53,9 @@ def main():
     ap.add_argument("--no-timing-beats", action="store_true", help="v2: keep the labeller's triplets in beats whose timing fits straight sixteenths better (src/timing.py check_beats)")
     ap.add_argument("--no-readable", action="store_true", help="v2: keep rests of a 16th or less, overlaps of a 16th or less, and stems as written (src/readable.py)")
     ap.add_argument("--no-fix-jumps", action="store_true", help="v2: keep the meter model's stretched bars (a jump of beats in one beat's time) as decoded")
+    ap.add_argument("--no-two-voices", action="store_true", help="v2: each note into the first voice free when it starts, however many voices that takes (not two to a staff, ordered by pitch)")
+    ap.add_argument("--no-tempo-marks", action="store_true", help="v2: print no tempo marks in the MusicXML (src/tempo.py)")
+    ap.add_argument("--constant-tempo", action="store_true", help="v2: play the score MIDI at one tempo for the whole piece, not the grid's tempo bar by bar")
     ap.add_argument("--pkspell", action="store_true", help="v2: key signature and spellings from PKSpell (src/pkspell.py)")
     ap.add_argument("--engraving", action="store_true", help="v2: clefs from each staff's range, one-voice stems by the engraver's rule (src/readable.py engrave_score)")
     ap.add_argument("--no-swing", action="store_true", help="v2: write swung playing as played (default: straight under a swing marking, src/swing.py)")
@@ -68,8 +71,11 @@ def main():
                           glissando=GLISSANDO and not args.no_glissando,
                           timing_check=rules["timing_check"] and not args.no_timing_check,
                           readable=READABLE and not args.no_readable, fix_jumps=rules["fix_jumps"] and not args.no_fix_jumps,
+                          two_voices=TWO_VOICES and not args.no_two_voices,
                           timing_beats=rules["timing_beats"] and not args.no_timing_beats,
                           beat_decode=rules["beat_decode"] and not args.no_beat_decode,
+                          tempo_marks=TEMPO_MARKS and not args.no_tempo_marks,
+                          grid_tempo=GRID_TEMPO and not args.constant_tempo,
                           pkspell=args.pkspell, engraving=args.engraving, swing=SWING and not args.no_swing,
                           dur_chooser=args.dur_chooser, one_meter=None if args.no_one_meter else ONE_METER)
     else:

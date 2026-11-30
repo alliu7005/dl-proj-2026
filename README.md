@@ -58,15 +58,23 @@ Onset through insertion are on real audio.
 
 ```bash
 conda env create -f environment.yml && conda activate dl-proj
+pip install --no-deps transkun==2.0.1      # the transcriber (its other dependencies are in environment.yml)
+python scripts/check_env.py                # everything loads? (on Windows: names any file Smart App Control blocks)
 python scripts/download_models.py          # the released models (dat-dev/scoreformer) -> models/, 300 MB
 python demo/app.py                         # then open http://127.0.0.1:7860 and drop in a recording
 ```
+
+On Windows with Smart App Control on, Windows can refuse some of the packages' libraries ("An
+Application Control policy has blocked this file"). The way around it that changes nothing in
+Windows' security is to run it in WSL: [docs/demo.md](docs/demo.md#windows-files-blocked-by-application-control).
 
 **The demo** runs everything in one process, on the GPU if there is one, else the CPU: Transkun,
 Beat This!, and the system chosen on the page.
 - **What the page shows:** the engraved score (OpenSheetMusicDisplay), players for the recording,
   the transcription and the score, and a bar that follows the music. Downloads: MusicXML, the
   score's MIDI, the transcription and the tokens.
+- **Tempo:** v2 prints tempo marks from the grid (and rit. / accel. where the pianist slows or
+  speeds up for a few bars), and the score's MIDI plays at them ([docs/demo.md](docs/demo.md)).
 - **v2 options:** how sure the labeller must be to leave a note out as a transcription error
   ("only when sure", p > 0.95, is the default).
 - **seq2seq options:** the decoding mode (meter, guarded, chained, none, time-signature search).
@@ -129,7 +137,7 @@ Each one has the vocabulary it was trained with beside it. Without `models/`, th
 | [docs/baselines.md](docs/baselines.md) | beat-snap and XGBoost baselines, the note-level error detector |
 | [docs/model_card.md](docs/model_card.md) | the released models (the Hugging Face page) |
 | [docs/repo_layout.md](docs/repo_layout.md) | what every file does |
-| [pace/README.md](pace/README.md) | running on PACE: setup, every batch, GPUs, job limits, bringing results back |
+| [pace/README.md](pace/README.md) | running on PACE: setup, every batch, GPUs, job limits, bringing results back; the run order of the v6 data, our Beat This! and the retrained models ([pace/V6_RUNBOOK.md](pace/V6_RUNBOOK.md): exactly what to run) |
 
 ## Repo map
 

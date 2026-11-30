@@ -62,6 +62,10 @@ TIDY = True
 GLISSANDO = True
 # a triplet the timing contradicts written as the straight eighth / sixteenth it was played on (src/timing.py)
 TIMING_CHECK = True
+# the score's tempo from the meter model's grid (src/tempo.py): tempo marks printed in the MusicXML,
+# and the score MIDI played bar by bar at the performer's tempo (not one tempo for the whole piece)
+TEMPO_MARKS = True
+GRID_TEMPO = True
 # readability: short rests closed, small overlaps trimmed, stems by voice; bars the decoder stretched
 # with a jump shortened (src/readable.py)
 READABLE = True
@@ -72,6 +76,9 @@ TIMING_BEATS = True
 # the parameters tuned on validation windows, beat_decode.json next to the labeller)
 BEAT_DECODE = True
 FIX_JUMPS = True
+# two voices to a staff at most, ordered by pitch, held notes tied, a pitch struck again ending the
+# held one (src/preprocessing/detokenize.py _two_voices); engraving, not a model correction
+TWO_VOICES = True
 
 # The rules that correct a model's output (as opposed to how a rhythm is engraved) are decided by the
 # benchmark (scripts/rule_verdict.py: on only when they make the whole system significantly better;

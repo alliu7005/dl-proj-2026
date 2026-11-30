@@ -98,6 +98,33 @@ default in between jobs. When it is offline, it runs on what is there.
     - Before, both voices' stems pointed the same way and the viewer drew them over each other: in
       bar 29, half-note chords under a melody looked like 32nd beams.
     - 114 bars of the song had this.
+  - **Two voices to a staff at most, ordered by pitch** (`src/preprocessing/detokenize.py
+    _two_voices`; its own switch, `src/release.py TWO_VOICES`, `--no-two-voices`, measured as the
+    `_tv` systems by `pace/v2_tempo.sh`). The writer used to put each chord into the first voice free when it started,
+    whatever its pitch, so a held note under new chords opened a third voice, voice 1 could be
+    lower than voice 3, and two voices could get stems down (the user's "unlasting" song, bar 4:
+    three treble voices, the up-stem one partly below the two down-stem ones).
+    - Now a chord goes into the free voice nearer in pitch unless that crosses the other voice; a
+      chord that starts among held notes joins them, and when no voice is free it shares the
+      nearer one, the held notes split and tied. The upper voice's stems go up, the lower's down.
+    - A pitch struck again while it is held ends there (one key cannot sound twice).
+    - On that song: bars with three or four voices 17 -> 0, two voices stemmed the same way
+      17 -> 0, stems crossing 47 -> 6, a pitch struck while held 19 -> 0; it sounds the same
+      (`tests/test_readable.py`). The score MIDI comes from the old writer, which plays a tied
+      note of a chord once (music21's MIDI export strikes it again).
+    - **Files MuseScore opens** (2026-11-27). MuseScore called the user's "cruel angel" file
+      corrupted (bars 64 and 65 boxed red); checked measure by measure with MuseScore's own
+      converter, both writers produced such measures (old: 7 of 152, two-voice: 6). Its log said
+      why: "voice too long" / "incomplete measure", from tuplets it cannot rebuild (a straight note
+      among triplets in one voice, cut into triplet sixteenths; septuplets beside triplets; a gap
+      written as one 6:5 rest; five voices in a staff, where it reads four). The two-voice writer
+      now keeps one rhythm grid per beat in a voice (a third voice for a note on another grid,
+      three at most), cuts notes and rests at the line of a tuplet beat, and writes every tuplet
+      beat itself (`_beat_tuplets`: its boundaries on the beat's one tuplet grid, writable tied
+      pieces, one explicit bracket). On "cruel angel" (both runs), "unlasting" and "blue bird":
+      0 measures rejected, every file opens; 0.04-0.2% of the notes sound differently (snapped
+      where a beat mixed septuplets or quintuplets with triplets). `tests/test_readable.py`
+      checks it without MuseScore: every tuplet note in a complete, single-ratio bracket.
   - Closing rests had cost duration accuracy against ASAP's scores before (`tidy_lengths`), so the
     benchmark measures both rules (`pace/v2_decode.sh`) before they count as more than a demo
     default.
@@ -110,6 +137,20 @@ default in between jobs. When it is offline, it runs on what is there.
   before their main note, and a rolled chord spreads upwards, 35 ms a note, across both staves
   when the roll runs through both. music21's MIDI export alone had left some grace notes out, and
   struck others with their main note and held them for seconds; it played rolled chords as blocks.
+- **Tempo** (`src/tempo.py`, v2; `--no-tempo-marks`, `--constant-tempo`): the score's tempo is read
+  from the grid, which knows how long the performer took for every beat.
+  - Each bar's tempo is smoothed (a running median over 3 bars, so one odd bar, usually a grid error,
+    is not taken for the pianist) and pulled back towards the recording so it does not drift away.
+  - Printed marks: one at the start, and a new one where that tempo changes by more than 15% for at
+    least 4 bars, each the median of its section, in the time signature's beat unit (a dotted quarter
+    in 6/8, a half in 2/2). It starts at the first bar played at the new tempo.
+  - Shorter changes are printed as words: "rit." where the tempo falls more than 10% below the mark,
+    "accel." above it, "a tempo" once it is back within 5%.
+  - The score MIDI plays what is printed: each mark steady, and from a "rit." / "accel." to its
+    "a tempo" the smoothed performer's tempo. Within a section it can drift from the recording by the
+    pianist's rubato; the page's playback bar follows the score MIDI's own clock (`score_follow` in
+    `result.json`). `--constant-tempo`: the old single tempo for the whole piece (`playback_qpm`).
+  - The MusicXML the benchmark scores has no marks (`system_scores.py` builds without them).
 - **Grace notes** before one note are written as a run, each its own note in the order played:
   unslashed sixteenths for two or more, a slashed eighth for one (`src/preprocessing/detokenize.py`).
   They had been written as one grace chord. The tokens to MusicXML to tokens round trip now matches
@@ -145,6 +186,42 @@ python demo/app.py --no-tidy                         # v2's written lengths as t
 python demo/app.py --labeller outputs/runs/nl_base/best.pt --meter outputs/runs/meter_v2_nonote/best.pt
 # open http://127.0.0.1:7860 and drop in a WAV / MP3 / FLAC (or a .mid to skip transcription)
 ```
+
+`python scripts/check_env.py` loads each package the demo needs in its own process and says what is
+missing, failing, or blocked (exit code 0 / 1 / 2).
+
+### Windows: files blocked by Application Control
+
+The error is `ImportError: DLL load failed while importing ...: An Application Control policy has
+blocked this file` (or `[WinError 4551]`). Windows 11's **Smart App Control** (on by default on
+some new installs) refuses to load programs and libraries it cannot verify, and Python packages
+ship many unsigned ones (`.dll`, `.pyd`). An organisation's own policy (a school or work computer)
+gives the same message. The project itself has no programs of its own (it is Python source), so
+what is blocked is a package's library, and which one depends on the machine. `scripts/check_env.py`
+lists them, with the exact paths from Windows' Code Integrity log; Windows Security > App &
+browser control > Protection history shows them too.
+
+The ways around it, the first changing nothing in Windows' security:
+
+1. **Run it in WSL** (Linux inside Windows). The policy checks Windows programs, not Linux ones; an
+   NVIDIA GPU works there through the Windows driver, and the page opens in the Windows browser.
+   In PowerShell as administrator, once (then restart, and Ubuntu asks for a Linux user name):
+   ```powershell
+   wsl --install -d Ubuntu
+   ```
+   Then in the Ubuntu terminal (keep the repo in the Linux home folder, not under `/mnt/c`, which
+   is much slower):
+   ```bash
+   curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh && bash Miniforge3-Linux-x86_64.sh -b && ~/miniforge3/bin/conda init bash && exec bash
+   git clone https://github.com/alliu7005/dl-proj-2026.git && cd dl-proj-2026 && conda env create -f environment.yml && conda activate dl-proj && pip install --no-deps transkun==2.0.1 && python scripts/check_env.py && python scripts/download_models.py
+   python demo/app.py      # then open http://localhost:7860 in the Windows browser
+   ```
+2. **Turn Smart App Control off** (Windows Security > App & browser control > Smart App Control
+   settings). It is a protection against unknown programs, so this is the computer owner's call;
+   read the warning Windows shows (on some versions of Windows it cannot be turned back on without
+   resetting Windows).
+3. **A managed computer:** the policy belongs to its IT department, which can allow the files or
+   say whether WSL is allowed; otherwise use another computer.
 
 Everything runs in that Python process, on the GPU if there is one, otherwise the CPU (a
 30-second clip: about 10 s of Transkun on a laptop CPU, plus a few seconds per 128-note window for

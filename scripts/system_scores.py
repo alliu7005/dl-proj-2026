@@ -75,13 +75,13 @@ def system_name(run: str | None, mode: str, midi_beats: str, v2: str | None, cle
                 delete_above: float = DELETE_ABOVE, tidy: bool = False, real_beats: str = "audio",
                 glissando: bool = False, timing_check: bool = False, readable: bool = False,
                 fix_jumps: bool = False, timing_beats: bool = False, beat_decode: bool = False,
-                pkspell: bool = False, engraving: bool = False, swing: bool = False,
+                two_voices: bool = False, pkspell: bool = False, engraving: bool = False, swing: bool = False,
                 dur_chooser: bool = False, grid: str = "meter", refine: float = 0.0, simplicity: float = 0.0,
                 simplify: bool = False, grid_run: str = "sf_base_reg_cab_c128", seq_beats: str = "default") -> str:
     """The folder (and table row) of a system under outputs/system_eval (v2 with another deletion
     threshold: _d<percent>, _keepall for none; with tidied written lengths: _tidy; glissandos written
     as glissandos: _gl; triplets the timing contradicts made straight: _tc; beats the timing says are straight: _tb;
-    the readability rules: _rd; the labeller's splits decoded a beat at a time: _bd;
+    the readability rules: _rd; the labeller's splits decoded a beat at a time: _bd; two voices to a staff: _tv;
     stretched bars shortened: _jf; with other beats:
     _ab / _pm on clean MIDI, _rpm on the real transcriptions; with PM2S's beats from other weights
     than the released ones, their tag last: src/pm2s_beats.py weights_tag)."""
@@ -90,7 +90,7 @@ def system_name(run: str | None, mode: str, midi_beats: str, v2: str | None, cle
         d = "" if delete_above == DELETE_ABOVE else "_keepall" if delete_above >= 1 else f"_d{round(delete_above * 100)}"
         name = (f"v2_{lab}_{met}" + d + ("_tidy" if tidy else "") + ("_gl" if glissando else "")
                 + ("_tc" if timing_check else "") + ("_tb" if timing_beats else "") + ("_rd" if readable else "") + ("_jf" if fix_jumps else "")
-                + ("_bd" if beat_decode else "")
+                + ("_bd" if beat_decode else "") + ("_tv" if two_voices else "")
                 + ("_ps" if pkspell else "") + ("_eg" if engraving else "") + ("_sw" if swing else "")
                 + ("_dc" if dur_chooser else "") + GRID_SUFFIX[grid]
                 + (f"_{grid_run}" if grid == "seq2seq" and grid_run != GRID_RUN else "") + ("_rf" if refine else "")
@@ -140,6 +140,9 @@ def main(argv=None):
     ap.add_argument("--beat-decode", action="store_true",
                     help="v2: the labeller's splits of the quarter decoded a beat at a time, fused with the timing, "
                          "with its tuned beat_decode.json (src/beat_decode.py, the demo's default); its own system (_bd)")
+    ap.add_argument("--two-voices", action="store_true",
+                    help="v2: the score written with two voices to a staff at most, ordered by pitch "
+                         "(src/preprocessing/detokenize.py _two_voices, the demo's default); its own system (_tv)")
     ap.add_argument("--timing-beats", action="store_true",
                     help="v2: a beat whose timing fits straight sixteenths better than the labeller's triplets "
                          "written straight (src/timing.py check_beats, the demo's default); its own system (_tb)")
@@ -181,6 +184,9 @@ def main(argv=None):
     ap.add_argument("--out", default="outputs/system_eval")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--runs-dir", default="outputs/runs")
+    ap.add_argument("--beats-tag", default="",
+                    help="the real recordings' beats from another tracker: beats_tracked_<tag>.npz and "
+                         "beats_gangqinpu_<tag>.npz (scripts/track_eval_beats.py); the system gets _bt<tag>")
     ap.add_argument("--tracked", default="data/processed/test_transcribed",
                     help="split folder whose beats_tracked.npz holds the real transcriptions' beats")
     ap.add_argument("--synth-beats", default="outputs/system_eval/beats_synth.npz",
@@ -200,22 +206,28 @@ def main(argv=None):
         pipe = V2Pipeline(runs / lab / args.ckpt, runs / met / args.ckpt, vocab=args.vocab, device=args.device,
                           delete_above=args.delete_above, tidy=args.tidy, glissando=args.glissando,
                           timing_check=args.timing_check, readable=args.readable, fix_jumps=args.fix_jumps,
-                          timing_beats=args.timing_beats, beat_decode=args.beat_decode,
+                          timing_beats=args.timing_beats, beat_decode=args.beat_decode, two_voices=args.two_voices,
                           pkspell=args.pkspell, engraving=args.engraving, swing=args.swing,
                           dur_chooser=args.dur_chooser, refine=args.refine, simplicity=args.simplicity,
                           simplify=args.simplify_lengths)
         if args.dur_chooser and pipe.dur_chooser is None:
             raise SystemExit(f"--dur-chooser: no {runs / lab / 'dur_chooser.pt'} (scripts/train_dur_chooser.py)")
+        if args.beat_decode and pipe.beat_params is None:
+            raise SystemExit(f"--beat-decode: {runs / lab} has no beat_decode.json (not tuned: pace/v2_jobs.sh "
+                             f"beatdecode {lab}); not scored, so no _bd system is written without the decoding")
         wants_beats, midi_beats = True, "synth"
     else:
         pipe = ScorePipeline(runs / args.run / args.ckpt, vocab=args.vocab, device=args.device)
         wants_beats, midi_beats = bool(pipe.info["beats"]), args.midi_beats
     tracked, synth, folds = {}, {}, {}
-    bp = beats_path(Path(args.tracked), "tracked")
+    bp = beats_path(Path(args.tracked), f"tracked_{args.beats_tag}" if args.beats_tag else "tracked")
     if wants_beats and bp.exists():
         tracked = load_beats(bp)
     if wants_beats and any(e["condition"] in GANGQINPU for e in entries):   # the recordings' beats
-        tracked.update(load_beats(Path(args.manifest).parent / "beats_gangqinpu.npz"))
+        gb = Path(args.manifest).parent / (f"beats_gangqinpu_{args.beats_tag}.npz" if args.beats_tag else "beats_gangqinpu.npz")
+        if args.beats_tag and not gb.exists():
+            raise SystemExit(f"no {gb}: scripts/track_eval_beats.py --models ... --tag {args.beats_tag}")
+        tracked.update(load_beats(gb))
     if wants_beats and midi_beats == "synth":
         synth = load_beats(args.synth_beats)
         if not synth:
@@ -226,16 +238,18 @@ def main(argv=None):
         entries = [e for e in entries if e["condition"] != "clean" or e["performance"] in tracked]
         print(f"--clean-beats audio: {len(entries)} of {n} inputs (clean ones need a recording)", flush=True)
     if not args.v2 and (args.delete_above != DELETE_ABOVE or args.tidy or args.glissando or args.timing_check
-                        or args.readable or args.fix_jumps or args.timing_beats or args.beat_decode
+                        or args.readable or args.fix_jumps or args.timing_beats or args.beat_decode or args.two_voices
                         or args.pkspell or args.engraving or args.swing or args.dur_chooser or args.grid != "meter"
                         or args.refine or args.simplicity or args.simplify_lengths):
-        ap.error("--delete-above, --tidy, --glissando, --timing-check, --timing-beats, --readable, --fix-jumps and "
-                 "--beat-decode are for v2 (--v2)")
+        ap.error("--delete-above, --tidy, --glissando, --timing-check, --timing-beats, --readable, --fix-jumps, "
+                 "--beat-decode, --two-voices and the score rules are for v2 (--v2)")
     system = system_name(args.run, args.mode, args.midi_beats, args.v2, args.clean_beats, args.delete_above,
                          args.tidy, args.real_beats, args.glissando, args.timing_check, args.readable, args.fix_jumps,
-                         args.timing_beats, args.beat_decode, args.pkspell, args.engraving, args.swing,
+                         args.timing_beats, args.beat_decode, args.two_voices, args.pkspell, args.engraving, args.swing,
                          args.dur_chooser, args.grid, args.refine, args.simplicity, args.simplify_lengths,
                          args.grid_run, args.seq_beats)
+    if args.beats_tag:   # another tracker's beats of the recordings: its own system
+        system += f"_bt{args.beats_tag}"
     out = Path(args.out) / system
     # the summary covers every piece in the folder: pieces not run now (another --conditions, or
     # --only-missing) keep their entries from before
@@ -344,6 +358,8 @@ def main(argv=None):
                                                   "midi_beats": midi_beats if wants_beats else None,
                                                   "clean_beats": args.clean_beats if args.v2 else None,
                                                   "real_beats": args.real_beats if args.v2 else None,
+                                                  "beat_decode": (pipe.beat_params.to_dict() if args.v2 and args.beat_decode
+                                                                  else None),
                                                   "pieces": done}, indent=1))
     print(f"wrote {out}: {sum(d['musicxml'] is not None for d in done)}/{len(done)} scores")
 
