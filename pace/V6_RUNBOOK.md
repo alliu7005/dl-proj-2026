@@ -126,7 +126,7 @@ Step 3a waits for `dtrack`, 3b for `drebuild`, step 4 for 3b's export, step 5 fo
 
 ---
 
-## Step 3a: the v6 models on the released Beat This!, and on PM2S's beats (11 jobs, 1-2 days)
+## Step 3a: the v6 models on the released Beat This!, and on PM2S's beats (12 jobs, 1-2 days; 8 without PM2S)
 
 ```bash
 STAGE=train bash pace/v2_data.sh
@@ -142,7 +142,12 @@ for r in nl_v6 nl_v6_large nl_v6_noaria meter_v6 meter_v6_s1 meter_v6_ne meter_v
 Every line should say `"phase": "done"`. One that does not after its jobs: `STAGE=train bash pace/v2_data.sh`
 again resumes it (finished runs are skipped). `meter_v6_pmhs` is the PM2S arm (the v6 meter for round 9's
 `pm2s_hos` beats, the tracker a fine-tuned Beat This! has to beat); it is left out, with a note, if
-`outputs/runs/pm2s_hos/best.pt` is not on this account.
+`outputs/runs/pm2s_hos/best.pt` is not on this account. Copied in later (Michael's `pm2s_for_dat.tgz`, unpacked
+in the repo folder), add it alone, behind the stage 3 jobs still queued:
+
+```bash
+ls outputs/runs/pm2s_hos/best.pt configs/beat_noise_pm2s_hos.json outputs/runs/meter_v4_gq_pmhs/best.pt && STAGE=pm2s bash pace/v2_data.sh
+```
 
 ---
 

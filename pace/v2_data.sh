@@ -3,7 +3,9 @@
 # (on the login node from the repo root, after git pull, with the queue empty).
 #   bash pace/v2_data.sh                  # stage 1, fetch (7 jobs: PianoCoRe rows, YouTube, Gangqinpu)
 #   STAGE=build bash pace/v2_data.sh      # stage 2, after stage 1: re-transcription, the data rebuilt (4 jobs)
-#   STAGE=train bash pace/v2_data.sh      # stage 3, after stage 2: the v6 models and whole pieces (11 jobs)
+#   STAGE=train bash pace/v2_data.sh      # stage 3, after stage 2: the v6 models and whole pieces (12 jobs)
+#   STAGE=pm2s bash pace/v2_data.sh       # stage 3's PM2S arm alone (4 jobs), when stage 3 was submitted
+#                                         # without it (pm2s_hos not here then): it joins the queued stage 3
 # AFTER=<Slurm dependency> (e.g. AFTER=afterok:123): every job of the stage that waits for nothing waits for
 # that instead, so a stage can be queued behind the one before it (stage 3 behind stage 2's dtrack); the
 # stage's checks that the earlier stage finished are then left to the jobs.
@@ -63,7 +65,11 @@
 # Why the PM2S arm: round 9's pm2s_hos with meter_v4_gq_pmhs beat the release by 2.33 MUSTER on real ASAP
 # and 0.33 on Gangqinpu (rounds 11-14's results, docs/experiments.md), the largest gain measured: whether
 # the v6 data adds to it is measured beside the Beat This! systems. Left out (with a note) when
-# outputs/runs/$PM_RUN/best.pt or configs/beat_noise_pm2s_hos.json is not here.
+# outputs/runs/$PM_RUN/best.pt, configs/beat_noise_pm2s_hos.json or outputs/runs/meter_v4_gq_pmhs/best.pt
+# is not here (pm2s_hos was trained on another account: copy those in, then STAGE=pm2s).
+# STAGE=pm2s submits only the arm, behind stage 3's jobs still queued (mtests, mresume; by name), and
+# makes a pending mfinal wait for it too (scontrol update), so paired.md holds both; with no mfinal
+# pending it submits one. With nothing of stage 3 queued it needs the data built and nl_v6 done.
 set -euo pipefail
 GPUS=${GPUS:-cuda13}
 G=(--gres=gpu:1 "--constraint=$GPUS")
@@ -77,7 +83,7 @@ COOKIES=${COOKIES:-}
 AFTER=${AFTER:-}
 PM_RUN=${PM_RUN:-pm2s_hos}
 PM_TAG=${PM_TAG:-hos}
-case "$STAGE" in fetch|build|train) ;; *) echo "STAGE must be fetch, build or train, not $STAGE"; exit 1 ;; esac
+case "$STAGE" in fetch|build|train|pm2s) ;; *) echo "STAGE must be fetch, build, train or pm2s, not $STAGE"; exit 1 ;; esac
 for f in "$PC/metadata.parquet" "$PC/periscope/selection.parquet" data/processed/vocab.json \
          data/processed/meter/train_gangqinpu.pkl data/raw/gangqinpu; do
   [ -e "$f" ] || { echo "no $f: run the earlier rounds first"; exit 1; }
@@ -94,6 +100,29 @@ submit() {
   case " $* ${dep[*]+${dep[*]}} " in *" --dependency=afterok:"*) kill=(--kill-on-invalid-dep=yes) ;; esac
   ID=$(sbatch --parsable -J "$name" -o "slurm-$name-%j.out" ${kill[@]+"${kill[@]}"} ${dep[@]+"${dep[@]}"} "$@")
   n=$((n + 1))
+}
+GQOUT=outputs/system_eval_gangqinpu
+GQSYS="SYS_ARGS=\"--manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real\""
+BDENV="module load anaconda3; eval \"\$(conda shell.bash hook)\"; conda activate bd311; export PYTHONUNBUFFERED=1; cd \"\$SLURM_SUBMIT_DIR\""
+SCORE="python scripts/beyer_dai.py score --repo $BD/MIDI2ScoreTransformer --jobs 16 --systems all"
+FINAL="source pace/common.sh; python3 scripts/compare_runs.py --quiet; $BDENV; $SCORE; $SCORE --manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real; python3 scripts/compare_systems.py; python3 scripts/compare_systems.py --results $GQOUT/results.json --out $GQOUT/paired.md --ablation ''"
+PM_FILES="outputs/runs/$PM_RUN/best.pt configs/beat_noise_pm2s_hos.json outputs/runs/meter_v4_gq_pmhs/best.pt"
+pm2s_ready() { local f; for f in $PM_FILES; do [ -f "$f" ] || return 1; done; }
+# the PM2S arm: pm2s_arm <the tracking job's dependency ("" = none)> <jobs the whole pieces also wait for
+# (":"-joined, "" = none)>; PMEVAL = its whole-piece job
+pm2s_arm() {
+  local first=$1 also=$2 pmres
+  # every job that runs PM2S gets the stably retrained weights and their tag (as pace/v2_round15.sh)
+  PMENV="$ENV; export PM2S_WEIGHTS=\"\$SLURM_SUBMIT_DIR/outputs/runs/$PM_RUN/best.pt\" PM2S_TAG=$PM_TAG"
+  submit mpmtrack "${G[@]}" -c 8 --mem=64G -t 8:00:00 ${first:+"--dependency=$first"} --wrap="$PMENV; python scripts/track_meter_data.py --trackers pm2s"
+  submit mpm "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterok:$ID"     --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
+  submit mpmres "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID"     --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
+  pmres=$ID
+  echo "PM2S ($PM_RUN) on the v6 data, meter_v6_pmhs trained, tuned, evaluated (resumed if needed): job $pmres"
+  PMSPECS="nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"
+  submit mpmeval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$pmres${also:+:$also}"     --wrap="$PMENV; $JOBS systems $PMSPECS; $GQSYS $JOBS systems $PMSPECS"
+  PMEVAL=$ID
+  echo "whole pieces with PM2S's beats, ASAP and Gangqinpu: job $PMEVAL"
 }
 
 if [ "$STAGE" = fetch ]; then
@@ -160,6 +189,42 @@ du -sh data/processed $OLD"
   exit 0
 fi
 
+# stage 3's PM2S arm alone, joining the stage 3 already queued
+if [ "$STAGE" = pm2s ]; then
+  for f in $PM_FILES; do [ -f "$f" ] || { echo "no $f: copy pm2s_hos and meter_v4_gq_pmhs here first"; exit 1; }; done
+  ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }
+  tests=$(ids mtests); res=$(ids mresume); evl=$(ids meval); fin=$(squeue -h -u "$USER" -n mfinal -t PENDING -o %i | head -1)
+  for j in mpmtrack mpm mpmres mpmeval; do
+    [ -z "$(ids $j)" ] || { echo "$j is queued already: the PM2S arm was submitted"; exit 1; }
+  done
+  if [ -n "$tests" ]; then
+    first="afterok:$tests"
+    echo "after the tests (job $tests)"
+  else
+    first=""   # (AFTER, if set, then)
+    if [ -z "$AFTER" ]; then
+      [ -e "$OLD" ] || { echo "no $OLD and no mtests queued: stage 2 has not rebuilt the data"; exit 1; }
+    fi
+  fi
+  if [ -z "$res" ] && ! grep -qs '"phase": *"done"' outputs/runs/nl_v6/status.json; then
+    echo "no mresume queued and nl_v6 not done: STAGE=train first (the PM2S whole pieces need nl_v6)"
+    exit 1
+  fi
+  pm2s_arm "$first" "$res"
+  if [ -n "$fin" ]; then
+    # its dependencies still waiting ("afterany:<id>(unfulfilled),..."), + the PM2S whole pieces
+    old=$(scontrol show job "$fin" | grep -o 'Dependency=[^ ]*' | cut -d= -f2 | tr ',' '\n' \
+          | grep 'unfulfilled' | sed 's/(unfulfilled)//' | paste -sd, - || true)
+    scontrol update JobId="$fin" Dependency="${old:+$old,}afterany:$PMEVAL"
+    echo "mfinal (job $fin) now also waits for $PMEVAL: $(scontrol show job "$fin" | sed -n 's/.*Dependency=\([^ ]*\).*/\1/p')"
+  else
+    submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:${evl:+$evl:}$PMEVAL" --wrap="$FINAL"
+    echo "Beyer & Dai's metrics, paired comparisons: job $ID"
+  fi
+  echo "($n jobs) watch: squeue -u \$USER"
+  exit 0
+fi
+
 # stage 3: the v6 models
 if [ -z "$AFTER" ]; then
   [ -e "$OLD" ] || { echo "no $OLD: stage 2 has not rebuilt the data"; exit 1; }
@@ -181,8 +246,6 @@ submit mresume "${G[@]}" -c 24 --mem=128G -t 8:00:00 "--dependency=afterany:$a:$
   --wrap="$ENV; PUBLISH=0 $JOBS labellers nl_v6 nl_v6_noaria nl_v6_large; PUBLISH=0 $JOBS meters meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1"
 res=$ID
 echo "any not finished: resumed: job $res"
-GQOUT=outputs/system_eval_gangqinpu
-GQSYS="SYS_ARGS=\"--manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real\""
 SPECS="nl_gq_mc+meter_v4_gq:tidy,d95,bd,missing"
 for nl in nl_v6 nl_v6_large; do
   for m in meter_v4_gq meter_v6 meter_v6_s1 meter_v6_ne meter_v6_large meter_v6_large_s1; do SPECS="$SPECS $nl+$m:tidy,d95,bd"; done
@@ -193,23 +256,12 @@ submit meval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$res" \
 evl=$ID
 echo "whole pieces, ASAP and Gangqinpu: job $evl"
 ends=$evl
-if [ -f "outputs/runs/$PM_RUN/best.pt" ] && [ -f configs/beat_noise_pm2s_hos.json ]; then
-  # every job that runs PM2S gets the stably retrained weights and their tag (as pace/v2_round15.sh)
-  PMENV="$ENV; export PM2S_WEIGHTS=\"\$SLURM_SUBMIT_DIR/outputs/runs/$PM_RUN/best.pt\" PM2S_TAG=$PM_TAG"
-  submit mpmtrack "${G[@]}" -c 8 --mem=64G -t 8:00:00 "--dependency=afterok:$tests"     --wrap="$PMENV; python scripts/track_meter_data.py --trackers pm2s"
-  submit mpm "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterok:$ID"     --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
-  submit mpmres "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID"     --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
-  pmres=$ID
-  echo "PM2S ($PM_RUN) on the v6 data, meter_v6_pmhs trained, tuned, evaluated (resumed if needed): job $pmres"
-  PMSPECS="nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"
-  submit mpmeval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$pmres:$res"     --wrap="$PMENV; $JOBS systems $PMSPECS; $GQSYS $JOBS systems $PMSPECS"
-  ends="$ends:$ID"
-  echo "whole pieces with PM2S's beats, ASAP and Gangqinpu: job $ID"
+if pm2s_ready; then
+  pm2s_arm "afterok:$tests" "$res"
+  ends="$ends:$PMEVAL"
 else
-  echo "note: no outputs/runs/$PM_RUN/best.pt or configs/beat_noise_pm2s_hos.json: the PM2S arm left out"
+  echo "note: not all of $PM_FILES here: the PM2S arm left out (copy them in, then STAGE=pm2s)"
 fi
-BDENV="module load anaconda3; eval \"\$(conda shell.bash hook)\"; conda activate bd311; export PYTHONUNBUFFERED=1; cd \"\$SLURM_SUBMIT_DIR\""
-SCORE="python scripts/beyer_dai.py score --repo $BD/MIDI2ScoreTransformer --jobs 16 --systems all"
-submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$ends" --wrap="source pace/common.sh; python3 scripts/compare_runs.py --quiet; $BDENV; $SCORE; $SCORE --manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real; python3 scripts/compare_systems.py; python3 scripts/compare_systems.py --results $GQOUT/results.json --out $GQOUT/paired.md --ablation ''"
+submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$ends" --wrap="$FINAL"
 echo "Beyer & Dai's metrics, paired comparisons: job $ID ($n jobs)"
 echo "watch: squeue -u \$USER"

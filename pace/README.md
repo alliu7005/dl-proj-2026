@@ -983,7 +983,8 @@ downloaded recordings included, for Beat This!. Once, on the login node: `pip in
 ```bash
 bash pace/v2_data.sh                  # stage 1, fetch (7 jobs)
 STAGE=build bash pace/v2_data.sh      # stage 2, re-transcription and the rebuild (4 jobs)
-STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces (11 jobs with the PM2S arm)
+STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces (12 jobs with the PM2S arm)
+STAGE=pm2s bash pace/v2_data.sh       # the PM2S arm alone (4 jobs), if stage 3 went in without it
 COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
 ```
 
@@ -1004,7 +1005,11 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   (note encoder). Not published (`PUBLISH=0`) until compared: whole pieces against `nl_gq_mc + meter_v4_gq`.
 - **The PM2S arm** (stage 3, when `outputs/runs/pm2s_hos/best.pt` is here): PM2S (`pm2s_hos`) on the v6
   training data's notes (`mpmtrack`), `meter_v6_pmhs` trained for its beats (`mpm`, `mpmres`: round 9's
-  `meter_v4_gq_pmhs` recipe, 80k steps), whole pieces on PM2S's beats (`mpmeval`).
+  `meter_v4_gq_pmhs` recipe, 80k steps), whole pieces on PM2S's beats (`mpmeval`). It needs
+  `outputs/runs/pm2s_hos/best.pt`, `configs/beat_noise_pm2s_hos.json` and `outputs/runs/meter_v4_gq_pmhs/best.pt`
+  (trained on Michael's account: copied in). If stage 3 went in without them, `STAGE=pm2s` adds only the arm,
+  behind the stage 3 jobs still queued (`mtests`, `mresume`, found by name), and makes a pending `mfinal`
+  wait for it too (`scontrol update`; with none pending it submits one).
 - The current `data/processed` is kept as `data/processed_pre_v6`.
 
 To bring the results back:

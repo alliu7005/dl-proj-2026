@@ -1,5 +1,6 @@
 """Tests for queueing the v6 stages behind each other (AFTER=<Slurm dependency> in pace/v2_data.sh and
-pace/v2_btft.sh) and pace/v2_data.sh's PM2S arm, run with stand-ins for sbatch and squeue."""
+pace/v2_btft.sh) and pace/v2_data.sh's PM2S arm (in stage 3, or alone with STAGE=pm2s), run with
+stand-ins for sbatch, squeue (QUEUED="name=id ..." are the jobs queued) and scontrol (calls logged)."""
 from __future__ import annotations
 
 import shutil
@@ -11,31 +12,41 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SBATCH = ('#!/bin/bash\nn=$(( $(cat "$SUBMITS.n" 2>/dev/null || echo 100) + 1 ))\n'
           'echo $n > "$SUBMITS.n"\nprintf "%s\\t%s\\n" "$n" "$*" >> "$SUBMITS"\necho $n\n')
+SQUEUE = ('#!/bin/bash\nn=""\nwhile [ $# -gt 0 ]; do case $1 in -n) n=$2; shift ;; esac; shift; done\n'
+          'for kv in $QUEUED; do [ "${kv%%=*}" = "$n" ] && echo "${kv#*=}"; done\nexit 0\n')
+SCONTROL = ('#!/bin/bash\necho "$*" >> "$CALLS"\n'
+            '[ "$1" = show ] && echo "   JobState=PENDING Dependency=afterany:$DEP_OF(unfulfilled) Reason=Dependency"\n'
+            'exit 0\n')
 
 
-def run(script: str, files: list, env: dict) -> tuple[subprocess.CompletedProcess, dict]:
-    """``script`` (pace/...) in a scratch repo holding ``files``; (the run, {job name: (id, sbatch args)})."""
+def run(script: str, files: list, env: dict, calls: list | None = None) -> tuple[subprocess.CompletedProcess, dict]:
+    """``script`` (pace/...) in a scratch repo holding ``files`` (a path, or (path, its text)); (the run,
+    {job name: (id, sbatch args)}); the scontrol calls appended to ``calls``."""
     from tests.batch_env import batch_env
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         (tmp / "pace").mkdir()
         shutil.copy(ROOT / script, tmp / "pace")
         for f in files:
+            f, text = f if isinstance(f, tuple) else (f, "x")
             (tmp / f).parent.mkdir(parents=True, exist_ok=True)
-            (tmp / f).write_text("x")
+            (tmp / f).write_text(text)
         (tmp / "bin").mkdir()
         (tmp / "bin" / "sbatch").write_text(SBATCH)
-        (tmp / "bin" / "squeue").write_text("#!/bin/bash\nexit 0\n")
-        for b in ("sbatch", "squeue"):
+        (tmp / "bin" / "squeue").write_text(SQUEUE)
+        (tmp / "bin" / "scontrol").write_text(SCONTROL)
+        for b in ("sbatch", "squeue", "scontrol"):
             (tmp / "bin" / b).chmod(0o755)
         r = subprocess.run([shutil.which("bash"), "-c", f'export PATH="$PWD/bin:$PATH"; bash {script}'], cwd=tmp,
-                           env=batch_env(SUBMITS=str(tmp / "jobs.txt"), USER="me", **env),
+                           env=batch_env(SUBMITS=str(tmp / "jobs.txt"), CALLS=str(tmp / "calls.txt"), USER="me", **env),
                            capture_output=True, text=True)
         jobs = {}
         if (tmp / "jobs.txt").exists():
             for ln in (tmp / "jobs.txt").read_text().splitlines():
                 jid, cmd = ln.split("\t")
                 jobs[cmd.split("-J ")[1].split()[0]] = (jid, cmd)
+        if calls is not None and (tmp / "calls.txt").exists():
+            calls += (tmp / "calls.txt").read_text().splitlines()
         return r, jobs
 
 
@@ -49,7 +60,8 @@ def dep(cmd: str) -> str | None:
 
 DATA_FILES = ["data/raw/pianocore/metadata.parquet", "data/raw/pianocore/periscope/selection.parquet",
               "data/processed/vocab.json", "data/processed/meter/train_gangqinpu.pkl", "data/raw/gangqinpu/x"]
-PM2S_FILES = ["outputs/runs/pm2s_hos/best.pt", "configs/beat_noise_pm2s_hos.json"]
+PM2S_FILES = ["outputs/runs/pm2s_hos/best.pt", "configs/beat_noise_pm2s_hos.json",
+              "outputs/runs/meter_v4_gq_pmhs/best.pt"]
 
 
 def test_data_train_after():
@@ -85,8 +97,8 @@ def test_data_train_after():
 
 
 def test_data_train_without_pm2s_or_after():
-    """Without pm2s_hos the PM2S arm is left out (with a note) and the scoring waits for meval alone;
-    without AFTER and before stage 2, nothing is submitted."""
+    """Without pm2s_hos (or meter_v4_gq_pmhs) the PM2S arm is left out (with a note) and the scoring
+    waits for meval alone; without AFTER and before stage 2, nothing is submitted."""
     if shutil.which("bash") is None:
         print("  (skipped: no bash)")
         return
@@ -95,8 +107,59 @@ def test_data_train_without_pm2s_or_after():
     assert "PM2S arm left out" in r.stdout
     assert "mpm" not in jobs and len(jobs) == 8
     assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['meval'][0]}"
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES[:2], {"STAGE": "train", "AFTER": "afterok:9001"})
+    assert "PM2S arm left out" in r.stdout and "mpm" not in jobs
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "train"})
     assert r.returncode == 1 and "stage 2 has not rebuilt the data" in r.stdout and not jobs
+
+
+STAGE3 = "mtests=7418933 mresume=7418938 meval=7418939 mfinal=7418940"
+
+
+def test_data_pm2s_joins_queue():
+    """STAGE=pm2s with stage 3 queued: only the PM2S arm, its tracking behind the queued tests, its whole
+    pieces behind the queued mresume (nl_v6); the pending mfinal is made to wait for them too."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    calls = []
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "pm2s", "QUEUED": STAGE3,
+                                                               "DEP_OF": "7418939"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmeval"], list(jobs)
+    i = {k: v[0] for k, v in jobs.items()}
+    assert dep(jobs["mpmtrack"][1]) == "afterok:7418933" and "--kill-on-invalid-dep=yes" in jobs["mpmtrack"][1]
+    assert dep(jobs["mpm"][1]) == f"afterok:{i['mpmtrack']}"
+    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:7418938"
+    for j in jobs:
+        assert "outputs/runs/pm2s_hos/best.pt" in jobs[j][1] and "PM2S_TAG=hos" in jobs[j][1], j
+    assert f"update JobId=7418940 Dependency=afterany:7418939,afterany:{i['mpmeval']}" in calls, calls
+    assert "mfinal (job 7418940) now also waits for" in r.stdout
+
+
+def test_data_pm2s_after_stage3():
+    """STAGE=pm2s once stage 3 is over (nl_v6 done): the arm waits for nothing and a new mfinal scores it;
+    it refuses without the PM2S files, a second time, or without nl_v6."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    done = ("outputs/runs/nl_v6/status.json", '{"phase": "done"}')
+    calls = []
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES + [done, "data/processed_pre_v6/x"],
+                  {"STAGE": "pm2s"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmeval", "mfinal"], list(jobs)
+    assert dep(jobs["mpmtrack"][1]) is None and not calls
+    assert dep(jobs["mpmeval"][1]) == f"afterany:{jobs['mpmres'][0]}"
+    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['mpmeval'][0]}"
+    assert "beyer_dai.py score" in jobs["mfinal"][1]
+    base = DATA_FILES + [done, "data/processed_pre_v6/x"]
+    r, jobs = run("pace/v2_data.sh", base + PM2S_FILES[:2], {"STAGE": "pm2s"})
+    assert r.returncode == 1 and "meter_v4_gq_pmhs" in r.stdout and not jobs
+    r, jobs = run("pace/v2_data.sh", base + PM2S_FILES, {"STAGE": "pm2s", "QUEUED": STAGE3 + " mpm=5"})
+    assert r.returncode == 1 and "submitted" in r.stdout and not jobs
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES + ["data/processed_pre_v6/x"], {"STAGE": "pm2s"})
+    assert r.returncode == 1 and "nl_v6 not done" in r.stdout and not jobs
 
 
 BTFT_FILES = ["data/raw/soundfonts/a.sf2", "outputs/beat_this/bt_noasap/final.ckpt",
