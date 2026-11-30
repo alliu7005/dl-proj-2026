@@ -110,7 +110,12 @@ submit() {
   shift
   local dep=() kill=()
   case " $* " in *" --dependency="*) ;; *) [ -n "$AFTER" ] && dep=("--dependency=$AFTER") ;; esac
-  case " $* ${dep[*]+${dep[*]}} " in *" --dependency=afterok:"*) kill=(--kill-on-invalid-dep=yes) ;; esac
+  # a job needing another to succeed (afterok anywhere in its dependency) is cancelled when that one
+  # fails, rather than pending forever
+  local a
+  for a in "$@" ${dep[@]+"${dep[@]}"}; do
+    case $a in --dependency=*afterok:*) kill=(--kill-on-invalid-dep=yes) ;; esac
+  done
   ID=$(sbatch --parsable -J "$name" -o "slurm-$name-%j.out" ${kill[@]+"${kill[@]}"} ${dep[@]+"${dep[@]}"} "$@")
   n=$((n + 1))
 }
@@ -183,7 +188,8 @@ if [ "$STAGE" = finetune ]; then
     done
     resume="$(run $set full 1.4)"
     for ((f = 0; f < K; f++)); do resume="$resume $(run $set $f 1.4)"; done
-    submit "${tag}res" "${G[@]}" -c 16 --mem=96G -t 8:00:00 "--dependency=afterany$jobs" --wrap="$ENV; $resume"
+    # with AFTER, also AFTER itself: a failed export cancels the fine-tunes, and the resume must not run alone
+    submit "${tag}res" "${G[@]}" -c 16 --mem=96G -t 8:00:00 "--dependency=afterany$jobs${AFTER:+,$AFTER}" --wrap="$ENV; $resume"
     echo "any of $set's not finished: resumed: job $ID"
   done
   echo "($n jobs) when all ten have final.ckpt: STAGE=use bash pace/v2_btft.sh"
@@ -216,6 +222,7 @@ python scripts/track_meter_data.py --trackers beat_this --models $SETS --tag $TA
 python scripts/track_eval_beats.py --models outputs/beat_this/bt_ft --tag ft && \
 python scripts/track_eval_beats.py --models outputs/beat_this/bt_ftm --tag ftm; rc=\$?; $CHECK --out outputs/render_check_released; $CHECK --models outputs/beat_this/bt_ft --out outputs/render_check_ft; $CHECK --models outputs/beat_this/bt_ftm --out outputs/render_check_ftm; exit \$rc"
 prep=$ID
+gate=",afterok:$prep"   # the jobs waiting for others to end also need btprep to succeed (all ten fine-tunes there)
 echo "both model sets; Gangqinpu's recordings and the evaluation's tracked by both: job $prep"
 RTRACK="python scripts/track_meter_data.py --trackers beat_this_render --models $SETS --tag $TAGS --splits train"
 shards=""
@@ -225,9 +232,9 @@ for ((k = 0; k < SHARDS; k++)); do
   shards="$shards:$ID"
   echo "shard $k: rendered once, tracked by both sets (each piece by its fold's models): job $ID"
 done
-submit btmeter "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany$shards" \
+submit btmeter "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany$shards$gate" \
   --wrap="$ENV; $RTRACK --merge $SHARDS && $JOBS meters meter_v6_ft meter_v6_ftm"
-submit btmeter2 "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID" --wrap="$ENV; $JOBS meters meter_v6_ft meter_v6_ftm"
+submit btmeter2 "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID$gate" --wrap="$ENV; $JOBS meters meter_v6_ft meter_v6_ftm"
 meter=$ID
 echo "joined; meter_v6_ft and meter_v6_ftm trained, tuned, evaluated (resumed if needed): job $meter"
 GQOUT=outputs/system_eval_gangqinpu
@@ -237,11 +244,11 @@ sys_on() {  # <tag> <specs>: whole pieces with that tracker's beats of the recor
 EVAL="python scripts/eval_meter.py --run meter_v6_ft --real-tracked --real-tracker beat_this_ft --conditions gangqinpu; \
 python scripts/eval_meter.py --run meter_v6_ftm --real-tracked --real-tracker beat_this_ftm --conditions gangqinpu; \
 $(sys_on ft "$NL+meter_v6_ft:tidy,d95,bd $REL:tidy,d95,bd"); $(sys_on ftm "$NL+meter_v6_ftm:tidy,d95,bd $REL:tidy,d95,bd")"
-submit bteval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$meter" --wrap="$ENV; $EVAL"
+submit bteval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$meter$gate" --wrap="$ENV; $EVAL"
 evl=$ID
 echo "each meter model on its tracker's beats; whole pieces (_btft, _btftm), the tracker alone too: job $evl"
 BDENV="module load anaconda3; eval \"\$(conda shell.bash hook)\"; conda activate bd311; export PYTHONUNBUFFERED=1; cd \"\$SLURM_SUBMIT_DIR\""
 SCORE="python scripts/beyer_dai.py score --repo $BD/MIDI2ScoreTransformer --jobs 16 --systems all"
-submit btfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$evl" --wrap="source pace/common.sh; python3 scripts/compare_runs.py --quiet; $BDENV; $SCORE; $SCORE --manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real; python3 scripts/compare_systems.py; python3 scripts/compare_systems.py --results $GQOUT/results.json --out $GQOUT/paired.md --ablation ''"
+submit btfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$evl$gate" --wrap="source pace/common.sh; python3 scripts/compare_runs.py --quiet; $BDENV; $SCORE; $SCORE --manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real; python3 scripts/compare_systems.py; python3 scripts/compare_systems.py --results $GQOUT/results.json --out $GQOUT/paired.md --ablation ''"
 echo "Beyer & Dai's metrics, paired comparisons: job $ID ($n jobs)"
 echo "watch: squeue -u \$USER"

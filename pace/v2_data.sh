@@ -97,7 +97,12 @@ submit() {
   shift
   local dep=() kill=()
   case " $* " in *" --dependency="*) ;; *) [ -n "$AFTER" ] && dep=("--dependency=$AFTER") ;; esac
-  case " $* ${dep[*]+${dep[*]}} " in *" --dependency=afterok:"*) kill=(--kill-on-invalid-dep=yes) ;; esac
+  # a job needing another to succeed (afterok anywhere in its dependency) is cancelled when that one
+  # fails, rather than pending forever
+  local a
+  for a in "$@" ${dep[@]+"${dep[@]}"}; do
+    case $a in --dependency=*afterok:*) kill=(--kill-on-invalid-dep=yes) ;; esac
+  done
   ID=$(sbatch --parsable -J "$name" -o "slurm-$name-%j.out" ${kill[@]+"${kill[@]}"} ${dep[@]+"${dep[@]}"} "$@")
   n=$((n + 1))
 }
@@ -109,18 +114,19 @@ FINAL="source pace/common.sh; python3 scripts/compare_runs.py --quiet; $BDENV; $
 PM_FILES="outputs/runs/$PM_RUN/best.pt configs/beat_noise_pm2s_hos.json outputs/runs/meter_v4_gq_pmhs/best.pt"
 pm2s_ready() { local f; for f in $PM_FILES; do [ -f "$f" ] || return 1; done; }
 # the PM2S arm: pm2s_arm <the tracking job's dependency ("" = none)> <jobs the whole pieces also wait for
-# (":"-joined, "" = none)>; PMEVAL = its whole-piece job
+# (":"-joined, "" = none)> <added to each afterany dependency: ",afterok:<the tests>", or "">; PMEVAL = its
+# whole-piece job
 pm2s_arm() {
-  local first=$1 also=$2 pmres
+  local first=$1 also=$2 gate=$3 pmres
   # every job that runs PM2S gets the stably retrained weights and their tag (as pace/v2_round15.sh)
   PMENV="$ENV; export PM2S_WEIGHTS=\"\$SLURM_SUBMIT_DIR/outputs/runs/$PM_RUN/best.pt\" PM2S_TAG=$PM_TAG"
   submit mpmtrack "${G[@]}" -c 8 --mem=64G -t 8:00:00 ${first:+"--dependency=$first"} --wrap="$PMENV; python scripts/track_meter_data.py --trackers pm2s"
   submit mpm "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterok:$ID"     --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
-  submit mpmres "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID"     --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
+  submit mpmres "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID$gate" --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
   pmres=$ID
   echo "PM2S ($PM_RUN) on the v6 data, meter_v6_pmhs trained, tuned, evaluated (resumed if needed): job $pmres"
   PMSPECS="nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"
-  submit mpmeval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$pmres${also:+:$also}"     --wrap="$PMENV; $JOBS systems $PMSPECS; $GQSYS $JOBS systems $PMSPECS"
+  submit mpmeval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$pmres${also:+:$also}$gate"     --wrap="$PMENV; $JOBS systems $PMSPECS; $GQSYS $JOBS systems $PMSPECS"
   PMEVAL=$ID
   echo "whole pieces with PM2S's beats, ASAP and Gangqinpu: job $PMEVAL"
 }
@@ -199,9 +205,10 @@ if [ "$STAGE" = pm2s ]; then
   done
   if [ -n "$tests" ]; then
     first="afterok:$tests"
+    gate=",afterok:$tests"   # as in stage 3: nothing runs if the tests fail
     echo "after the tests (job $tests)"
   else
-    first=""   # (AFTER, if set, then)
+    first="" gate=""   # (AFTER, if set, then)
     if [ -z "$AFTER" ]; then
       [ -e "$OLD" ] || { echo "no $OLD and no mtests queued: stage 2 has not rebuilt the data"; exit 1; }
     fi
@@ -210,7 +217,7 @@ if [ "$STAGE" = pm2s ]; then
     echo "no mresume queued and nl_v6 not done: STAGE=train first (the PM2S whole pieces need nl_v6)"
     exit 1
   fi
-  pm2s_arm "$first" "$res"
+  pm2s_arm "$first" "$res" "$gate"
   if [ -n "$fin" ]; then
     # its dependencies still waiting ("afterany:<id>(unfulfilled),..."), + the PM2S whole pieces
     old=$(scontrol show job "$fin" | grep -o 'Dependency=[^ ]*' | cut -d= -f2 | tr ',' '\n' \
@@ -218,7 +225,7 @@ if [ "$STAGE" = pm2s ]; then
     scontrol update JobId="$fin" Dependency="${old:+$old,}afterany:$PMEVAL"
     echo "mfinal (job $fin) now also waits for $PMEVAL: $(scontrol show job "$fin" | sed -n 's/.*Dependency=\([^ ]*\).*/\1/p')"
   else
-    submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:${evl:+$evl:}$PMEVAL" --wrap="$FINAL"
+    submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:${evl:+$evl:}$PMEVAL$gate" --wrap="$FINAL"
     echo "Beyer & Dai's metrics, paired comparisons: job $ID"
   fi
   echo "($n jobs) watch: squeue -u \$USER"
@@ -226,6 +233,9 @@ if [ "$STAGE" = pm2s ]; then
 fi
 
 # stage 3: the v6 models
+# Every job waiting for others to end (afterany) also waits for the tests to pass (",afterok:$tests"):
+# when an earlier job fails (drebuild out of space, 2026-11-29), Slurm cancels the jobs that needed it
+# to succeed, and the afterany ones would otherwise run anyway, on half-built data.
 if [ -z "$AFTER" ]; then
   [ -e "$OLD" ] || { echo "no $OLD: stage 2 has not rebuilt the data"; exit 1; }
 else
@@ -242,7 +252,8 @@ c=$ID
 submit mmeterl "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterok:$tests" --wrap="$ENV; PUBLISH=0 $JOBS meters meter_v6_large meter_v6_large_s1"
 d=$ID
 echo "nl_v6 / _noaria (job $a), nl_v6_large (job $b), meter_v6 / _s1 / _ne / _noaria (job $c), meter_v6_large / _s1 (job $d)"
-submit mresume "${G[@]}" -c 24 --mem=128G -t 8:00:00 "--dependency=afterany:$a:$b:$c:$d" \
+gate=",afterok:$tests"
+submit mresume "${G[@]}" -c 24 --mem=128G -t 8:00:00 "--dependency=afterany:$a:$b:$c:$d$gate" \
   --wrap="$ENV; PUBLISH=0 $JOBS labellers nl_v6 nl_v6_noaria nl_v6_large; PUBLISH=0 $JOBS meters meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1"
 res=$ID
 echo "any not finished: resumed: job $res"
@@ -251,17 +262,17 @@ for nl in nl_v6 nl_v6_large; do
   for m in meter_v4_gq meter_v6 meter_v6_s1 meter_v6_ne meter_v6_large meter_v6_large_s1; do SPECS="$SPECS $nl+$m:tidy,d95,bd"; done
 done
 SPECS="$SPECS nl_v6_noaria+meter_v6_noaria:tidy,d95,bd"   # the same without Aria-MIDI's works
-submit meval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$res" \
+submit meval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$res$gate" \
   --wrap="$ENV; $JOBS trackers meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1; $JOBS systems $SPECS; $GQSYS $JOBS systems $SPECS"
 evl=$ID
 echo "whole pieces, ASAP and Gangqinpu: job $evl"
 ends=$evl
 if pm2s_ready; then
-  pm2s_arm "afterok:$tests" "$res"
+  pm2s_arm "afterok:$tests" "$res" "$gate"
   ends="$ends:$PMEVAL"
 else
   echo "note: not all of $PM_FILES here: the PM2S arm left out (copy them in, then STAGE=pm2s)"
 fi
-submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$ends" --wrap="$FINAL"
+submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$ends$gate" --wrap="$FINAL"
 echo "Beyer & Dai's metrics, paired comparisons: job $ID ($n jobs)"
 echo "watch: squeue -u \$USER"
