@@ -1116,6 +1116,24 @@ reads wrong, and the performances written in 6/4 (6/4 read as 6/8 is every meter
 Part B, the prior in the candidate's systems or a seq2seq-led round, is commented out at the end of
 the script until round 15's report decides which.
 
+## 4ai. Sixteenth round, part B: the team's release measured, the candidate against seq2seq (6 jobs)
+
+Round 15b's two jobs of the team's Hugging Face release (`t5asap`, `t5gq`) printed nothing and hit
+their time limit, but the same command run alone (`t5debug`) scored all 59 clean ASAP pieces in 14
+minutes. `pace/v2_round16b.sh` copies those 59 scores in (`outputs/t5debug` → `outputs/system_eval`)
+and runs the rest again, each part as its own 2 h job under `timeout -s ABRT` with faulthandler on,
+so a hang ends with its stack in the log: the release on ASAP real and on Gangqinpu, the candidate
+with beat decoding on Gangqinpu (chained behind the release in round 15b, so never run), and round
+16's `meter_v4_gq_pmhs_ptr_tsp` in the candidate on ASAP. No training.
+
+```bash
+git pull && bash pace/v2_round16b.sh
+```
+
+`outputs/round16b/report.md` after `r6bfinal`: the candidate against the release (with and without
+beat decoding), the candidate with beat decoding against seq2seq given PM2S's beats (round 15's best
+on real ASAP), `ptr_tsp` against the candidate, and every system's mean per condition.
+
 ## 4v. Eleventh round: meter ensembles (any time after 4q)
 
 The grid is v2's bottleneck: the labeller's window onset F1 is 0.78-0.86 on the true grid and

@@ -30,6 +30,8 @@ BATCH_VARS = (
     "PUBLISH",
     # pace/v2_jobs.sh tsprior: the tracker noise the time-signature prior is tuned with
     "TSP_NOISE",
+    # pace/v2_round16b.sh: seconds before a scoring job is stopped with its stack printed
+    "HANG",
     # the tests' own stand-ins
     "SUBMITS", "CALLS", "DONE",
 )
