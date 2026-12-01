@@ -90,7 +90,8 @@ Beat This!, and the system chosen on the page.
 **The models** (`models/`, from [the model card](docs/model_card.md)):
 - `v2_labeller`: the note labeller, 25.6M parameters.
 - `v2_meter`: the meter model, 4.8M, with its tuned decoder.
-- `seq2seq`: the Scoreformer, 44.9M.
+- `seq2seq`: the Scoreformer, 44.9M (`sf_c128_gq30`, trained with Gangqinpu: MUSTER 10.18 / 11.45 on
+  ASAP real / clean, 3.87 on Gangqinpu's recordings; the table above is round 4's `sf_base_reg_cab_c128`).
 
 Each one has the vocabulary it was trained with beside it. Without `models/`, the demo and
 `audio_to_score.py` use the training runs in `outputs/runs/`.
