@@ -1868,6 +1868,14 @@ A0 (pitches 18-20), all from Aria-AMT's transcriptions of 3 Aria-MIDI performanc
 (`dropped_off_keyboard`). The use stage's `AFTER` also needs the export and `mtests` to succeed: waiting
 only for jobs to end, `btprep` had started after the failed rebuild.
 
+The third rebuild and the tracking succeeded; `mtests` then failed `test_links` (2026-11-30), which
+cancelled stage 3 and the use stage (the fine-tunes, behind the export only, went on). Its made-up
+selection had no `performance_id`, so `fetch_pianocore_audio.py` filled it from PACE's real
+`metadata.parquet`, which lists none of those ids: the check for ATEPP rows saw only empty ids and never
+read ATEPP's links. Rows the metadata does not list now fall back to their own id there too (as the link
+lookup already did), and the test no longer reads the real metadata. The real fetch was not affected:
+its rows are all in the metadata.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A
