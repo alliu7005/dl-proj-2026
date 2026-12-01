@@ -205,6 +205,15 @@ ls outputs/beat_this/bt_ft{,m}_{full,fold0,fold1,fold2,fold3}/final.ckpt | wc -l
 
 Fewer than 10: `STAGE=finetune bash pace/v2_btft.sh` again (finished ones are skipped, the others resume).
 
+**If the fine-tunes are behind** (`status.json` `epochs_done` well short of the recipe's 10 epochs when
+their first jobs end): `ftres` / `ftmres` give each run only 1.4 h, one run after another. Replace them with one
+resume job per unfinished run, each starting when the job training it ends (the pending `btprep` is made
+to wait for these):
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && STAGE=resume bash pace/v2_btft.sh && squeue -u $USER
+```
+
 ---
 
 ## Step 5: beats, meter models, whole pieces (8 jobs, ~2 days; after step 4 and 3a's `nl_v6`)

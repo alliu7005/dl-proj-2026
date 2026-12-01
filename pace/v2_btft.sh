@@ -9,6 +9,8 @@
 #   bash pace/v2_btft.sh                    # stage 1, train: the data and the base model (4 jobs; 1 if
 #                                           # STAGE=base ran: the base model finished or queued is kept)
 #   STAGE=finetune bash pace/v2_btft.sh     # stage 2, after stage 1: the 10 fine-tunes (8 jobs)
+#   STAGE=resume bash pace/v2_btft.sh       # stage 2 queued or running: its resumes replanned, one job per
+#                                           # unfinished fine-tune, each after the job training it now
 #   STAGE=use bash pace/v2_btft.sh          # stage 3, after stage 2: beats, meter models, whole pieces (8 jobs)
 # AFTER=<Slurm dependency> (e.g. AFTER=afterok:123): every job of the stage that waits for nothing waits for
 # that instead, so each stage can be queued behind the one before it (train behind pace/v2_data.sh's
@@ -51,6 +53,11 @@
 #   ftfull      bt_ft_full (every fold); ftmfull: bt_ftm_full                              -
 #   ft01, ft23  bt_ft_fold0-3 (fold k left out); ftm01, ftm23: bt_ftm_fold0-3              -
 #   ftres       the plain ones not finished: resumed; ftmres: the multi-task ones          their jobs (any)
+# STAGE=resume (2026-12-01: the fine-tunes went at half the expected pace, and ftres gives each run
+# 1.4 h in turn, too little for the folds to reach the recipe's 10 epochs):
+#   ftrfull, ftr0-3 (ftmr...)  each unfinished run resumed, up to 3.5 h                     the job training it (any)
+#   the pending ftres / ftmres cancelled (two jobs never train one run at once; a running one is waited
+#   for instead), and a pending btprep made to wait for these (and mresume) instead of them
 # Stage 3 (use)
 #   btprep      both model sets (models.json); Gangqinpu's recordings tracked by both      -
 #               (training ones by their fold's model); the evaluation's recordings by both
@@ -77,7 +84,7 @@ SHARDS=${SHARDS:-3}
 WORKERS=${WORKERS:-20}
 BD=${BD:-$HOME/scratch/beyer_dai}
 AFTER=${AFTER:-}
-case "$STAGE" in base|train|finetune|use) ;; *) echo "STAGE must be base, train, finetune or use, not $STAGE"; exit 1 ;; esac
+case "$STAGE" in base|train|finetune|resume|use) ;; *) echo "STAGE must be base, train, finetune, resume or use, not $STAGE"; exit 1 ;; esac
 case ",$EXCLUDE," in *,asap,*) ;; *) echo "EXCLUDE must keep asap out of the base model"; exit 1 ;; esac
 if [ -z "${SOUNDFONTS:-}" ]; then
   shopt -s nullglob
@@ -161,6 +168,12 @@ if [ "$STAGE" = train ]; then
   exit 0
 fi
 
+run() {  # <set: bt_ft or bt_ftm> <full or a fold> <hours>: one fine-tune
+  local mt=""
+  [ "$1" = bt_ftm ] && mt="--multitask"
+  if [ "$2" = full ]; then echo "$TRAIN --name ${1}_full $FT $mt --max-hours $3;"
+  else echo "$TRAIN --name ${1}_fold$2 $FT $mt --fold $2 --max-hours $3;"; fi
+}
 if [ "$STAGE" = finetune ]; then
   if [ -z "$AFTER" ]; then
     [ -f "outputs/beat_this/$BASE/final.ckpt" ] || { echo "outputs/beat_this/$BASE not finished: stage 1 (train) first"; exit 1; }
@@ -168,12 +181,6 @@ if [ "$STAGE" = finetune ]; then
   else
     echo "the fine-tunes wait for $AFTER"
   fi
-  run() {  # <set: bt_ft or bt_ftm> <full or a fold> <hours>: one fine-tune
-    local mt=""
-    [ "$1" = bt_ftm ] && mt="--multitask"
-    if [ "$2" = full ]; then echo "$TRAIN --name ${1}_full $FT $mt --max-hours $3;"
-    else echo "$TRAIN --name ${1}_fold$2 $FT $mt --fold $2 --max-hours $3;"; fi
-  }
   for set in bt_ft bt_ftm; do
     jobs=""
     tag=${set#bt_}
@@ -193,6 +200,57 @@ if [ "$STAGE" = finetune ]; then
     echo "any of $set's not finished: resumed: job $ID"
   done
   echo "($n jobs) when all ten have final.ckpt: STAGE=use bash pace/v2_btft.sh"
+  exit 0
+fi
+
+if [ "$STAGE" = resume ]; then
+  pending() { squeue -u "$USER" -h -n "$1" -t PENDING -o %i 2>/dev/null | paste -sd: -; }
+  mine=""
+  for t in ft ftm; do mine="$mine ${t}rfull"; for ((f = 0; f < K; f++)); do mine="$mine ${t}r$f"; done; done
+  # shellcheck disable=SC2086
+  [ -z "$(queued $mine)" ] || { echo "resume jobs are queued already (STAGE=resume ran)"; exit 1; }
+  cancel="" new=""
+  for set in bt_ft bt_ftm; do
+    tag=${set#bt_}
+    res=$(queued "${tag}res")
+    if [ -n "$res" ] && [ -n "$(pending "${tag}res")" ]; then
+      cancel="$cancel $res"
+      echo "${tag}res (job $res, pending): replaced by the jobs below"
+      res=""
+    elif [ -n "$res" ]; then
+      echo "${tag}res (job $res) is running: the jobs below wait for it"
+    fi
+    for x in full $(for ((f = 0; f < K; f++)); do echo $f; done); do
+      if [ "$x" = full ]; then
+        r=${set}_full trainer=${tag}full
+      else
+        p=$((x - x % 2))
+        r=${set}_fold$x trainer=${tag}$p$((p + 1))
+      fi
+      if [ -f "outputs/beat_this/$r/final.ckpt" ]; then echo "$r: finished"; continue; fi
+      w=$(queued "$trainer")
+      w=${w}${res:+:$res}
+      w=${w#:}
+      submit "${tag}r$x" "${G[@]}" -c 16 --mem=96G -t 4:00:00 ${w:+"--dependency=afterany:$w"} --wrap="$ENV; $(run $set $x 3.5)"
+      new="${new:+$new:}$ID"
+      echo "$r resumed${w:+ after job(s) $w}: job $ID"
+    done
+  done
+  # btprep first (it waits for ftres / ftmres: cancelled first, it could start before these are done)
+  prep=$(pending btprep)
+  mres=$(queued mresume)
+  ids=${new}${mres:+:$mres}
+  ids=${ids#:}
+  if [ -n "$prep" ] && [ -n "$ids" ]; then
+    ok=$(queued btexport mtests)
+    scontrol update JobId="$prep" Dependency="afterany:$ids${ok:+,afterok:$ok}"
+    echo "btprep (job $prep) now waits for: afterany:$ids${ok:+,afterok:$ok}"
+  elif [ -z "$prep" ]; then
+    echo "note: no btprep pending: once these are done, STAGE=use bash pace/v2_btft.sh (or queue it with AFTER=afterany:$new)"
+  fi
+  # shellcheck disable=SC2086
+  [ -z "$cancel" ] || scancel $cancel
+  echo "($n jobs)"
   exit 0
 fi
 

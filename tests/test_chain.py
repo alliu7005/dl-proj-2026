@@ -12,8 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SBATCH = ('#!/bin/bash\nn=$(( $(cat "$SUBMITS.n" 2>/dev/null || echo 100) + 1 ))\n'
           'echo $n > "$SUBMITS.n"\nprintf "%s\\t%s\\n" "$n" "$*" >> "$SUBMITS"\necho $n\n')
-SQUEUE = ('#!/bin/bash\nn=""\nwhile [ $# -gt 0 ]; do case $1 in -n) n=$2; shift ;; esac; shift; done\n'
-          'for kv in $QUEUED; do [ "${kv%%=*}" = "$n" ] && echo "${kv#*=}"; done\nexit 0\n')
+SQUEUE = ('#!/bin/bash\nn="" st=""\nwhile [ $# -gt 0 ]; do case $1 in -n) n=$2; shift ;; -t) st=$2; shift ;; esac; shift; done\n'
+          'for kv in $QUEUED; do name=${kv%%=*}; [ "$name" = "$n" ] || continue\n'
+          '  r=0; for x in $RUNNING; do [ "$x" = "$name" ] && r=1; done\n'
+          '  [ "$st" = PENDING ] && [ $r = 1 ] && continue\n'
+          '  [ "$st" = RUNNING ] && [ $r = 0 ] && continue\n'
+          '  echo "${kv#*=}"\ndone\nexit 0\n')   # RUNNING="name ...": those are running, the rest pending
+SCANCEL = '#!/bin/bash\necho "scancel $*" >> "$CALLS"\nexit 0\n'
 SCONTROL = ('#!/bin/bash\necho "$*" >> "$CALLS"\n'
             '[ "$1" = show ] && echo "   JobState=PENDING Dependency=afterany:$DEP_OF(unfulfilled) Reason=Dependency"\n'
             'exit 0\n')
@@ -35,7 +40,8 @@ def run(script: str, files: list, env: dict, calls: list | None = None) -> tuple
         (tmp / "bin" / "sbatch").write_text(SBATCH)
         (tmp / "bin" / "squeue").write_text(SQUEUE)
         (tmp / "bin" / "scontrol").write_text(SCONTROL)
-        for b in ("sbatch", "squeue", "scontrol"):
+        (tmp / "bin" / "scancel").write_text(SCANCEL)
+        for b in ("sbatch", "squeue", "scontrol", "scancel"):
             (tmp / "bin" / b).chmod(0o755)
         r = subprocess.run([shutil.which("bash"), "-c", f'export PATH="$PWD/bin:$PATH"; bash {script}'], cwd=tmp,
                            env=batch_env(SUBMITS=str(tmp / "jobs.txt"), CALLS=str(tmp / "calls.txt"), USER="me", **env),
@@ -219,6 +225,52 @@ def test_btft_after():
     assert r.returncode == 1 and "pieces.json" in r.stdout and not jobs
     r, jobs = run("pace/v2_btft.sh", BTFT_FILES + ["data/processed_pre_v6/x"], {"STAGE": "use"})
     assert r.returncode == 1 and "stage 2 (finetune) first" in r.stdout and not jobs
+
+
+FT_QUEUED = ("ftfull=7438796 ft01=7438797 ft23=7438798 ftres=7438799 ftmfull=7438800 ftm01=7438801 "
+             "ftm23=7438802 ftmres=7438803 btprep=7448960 mresume=7448953")
+
+
+def test_btft_resume():
+    """STAGE=resume as on 2026-12-01: one resume job per unfinished fine-tune, each after the job training
+    it now (ftfull ended: its resume waits for nothing); finished runs skipped; the pending ftres / ftmres
+    cancelled, after btprep is made to wait for the new jobs and mresume; a running ftmres waited for
+    instead of cancelled; a second run refused."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    files = BTFT_FILES + ["data/processed_pre_v6/x", "outputs/beat_this/bt_ftm_fold3/final.ckpt"]
+    queued = FT_QUEUED.replace("ftfull=7438796 ", "")
+    calls = []
+    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": queued,
+                                             "RUNNING": "ft01 ft23 ftmfull ftm01 ftm23"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["ftrfull", "ftr0", "ftr1", "ftr2", "ftr3", "ftmrfull", "ftmr0", "ftmr1", "ftmr2"], list(jobs)
+    assert dep(jobs["ftrfull"][1]) is None
+    assert dep(jobs["ftr0"][1]) == dep(jobs["ftr1"][1]) == "afterany:7438797"
+    assert dep(jobs["ftr2"][1]) == dep(jobs["ftr3"][1]) == "afterany:7438798"
+    assert dep(jobs["ftmrfull"][1]) == "afterany:7438800" and dep(jobs["ftmr2"][1]) == "afterany:7438802"
+    assert "bt_ftm_fold3: finished" in r.stdout
+    for name, (_, c) in jobs.items():
+        assert "-t 4:00:00" in c and "--max-hours 3.5" in c and "--finetune" in c, name
+        assert ("--multitask" in c) == name.startswith("ftm"), name
+        assert "--kill-on-invalid-dep" not in c, name
+    assert "--name bt_ft_fold2 " in jobs["ftr2"][1] and "--fold 2 " in jobs["ftr2"][1]
+    new = ":".join(jobs[j][0] for j in jobs)
+    assert calls == [f"update JobId=7448960 Dependency=afterany:{new}:7448953", "scancel 7438799 7438803"], calls
+    # ftmres already running: the multi-task resumes wait for it too, and it is not cancelled
+    calls = []
+    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": queued,
+                                             "RUNNING": "ft01 ft23 ftmfull ftm01 ftm23 ftmres"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert dep(jobs["ftmr0"][1]) == "afterany:7438801:7438803" and "ftmres (job 7438803) is running" in r.stdout
+    assert calls[-1] == "scancel 7438799", calls
+    # twice: refused
+    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": queued + " ftr0=5"})
+    assert r.returncode == 1 and "queued already" in r.stdout and not jobs
+    # no btprep queued: told how to queue the use stage
+    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": "ft01=1"})
+    assert r.returncode == 0 and "no btprep pending" in r.stdout and len(jobs) == 9
 
 
 def test_meter_recipe():

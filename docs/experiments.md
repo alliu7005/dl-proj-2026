@@ -1876,6 +1876,16 @@ read ATEPP's links. Rows the metadata does not list now fall back to their own i
 lookup already did), and the test no longer reads the real metadata. The real fetch was not affected:
 its rows are all in the metadata.
 
+The fine-tunes ran at half the expected pace (2026-12-01): `bt_ft_full` stopped at its 7.5 h limit after 10 of
+20 epochs (0.75 h each), the fold runs after 7-8 of 20 in 3.7 h, and `ftres` gives each run 1.4 h in turn: not
+one of the ten would have finished, and the use stage needs all ten. Validation said the second half was
+not worth it: from epoch 4 to 9 `bt_ft_full` went from 0.849 to 0.857 beat F and 0.757 to 0.765 downbeat F
+while its validation loss rose (0.500 to 0.528). The recipe is now 10 epochs, and `STAGE=resume` resumes
+each unfinished run in its own job (the folds need 2-3 more epochs, about 1.5 h). The learning rate is cut
+off halfway down its cosine (Beat This!'s scheduler keeps its 20-epoch length in the checkpoint), not
+annealed: a cost to keep in mind if the fine-tuned tracker comes out level with the released one. A run
+past 10 epochs (Lightning refuses to resume past `max_epochs`) is finished with its weights as they are.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A

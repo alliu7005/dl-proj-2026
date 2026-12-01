@@ -413,6 +413,48 @@ def test_train_beat_this():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_finished_at_fewer_epochs():
+    """A fine-tune whose last.ckpt already has the recipe's epochs or more (started under the 20-epoch
+    recipe, now 10) is finished with those weights, without training (Lightning refuses to resume past
+    max_epochs); one with fewer is not. epochs_done reads the fit loop's count, else "epoch"."""
+    import torch
+    from beat_this.model.pl_module import PLBeatThis
+
+    from scripts.train_beat_this import FT_RECIPE, epochs_done, main
+    assert FT_RECIPE["max_epochs"] == 10
+    m = PLBeatThis()
+
+    def ckpt(path, done, loops=True):
+        c = {"state_dict": m.state_dict(), "hyper_parameters": dict(m.hparams), "epoch": done}
+        if loops:
+            c["loops"] = {"fit_loop": {"epoch_progress": {"current": {"completed": done}}}}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(c, path)
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        runs = tmp / "runs"
+        ckpt(tmp / "a.ckpt", 7)
+        ckpt(tmp / "b.ckpt", 9, loops=False)
+        assert epochs_done(tmp / "a.ckpt") == 7 and epochs_done(tmp / "b.ckpt") == 9
+        for name, done in (("at", 10), ("past", 11)):
+            ckpt(runs / name / "last.ckpt", done)
+            (runs / name / "status.json").write_text(json.dumps({"name": name, "fold": 1, "done": False}))
+            main(["--name", name, "--runs-dir", str(runs), "--finetune", "--data", str(tmp / "no_data")])
+            st = json.loads((runs / name / "status.json").read_text())
+            assert st["done"] and st["epochs_done"] == done and st["max_epochs"] == 10 and st["fold"] == 1, st
+            from beat_this.inference import load_model
+            load_model(str(runs / name / "final.ckpt"))
+        # asked for more than it has: not finished here (it goes on to train; no data, so it stops there)
+        ckpt(runs / "short" / "last.ckpt", 7)
+        try:
+            main(["--name", "short", "--runs-dir", str(runs), "--finetune", "--data", str(tmp / "no_data")])
+        except (SystemExit, Exception):  # noqa: BLE001
+            pass
+        assert not (runs / "short" / "final.ckpt").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_float32_batches():
     """Trained in float32 (the CPU: these tests, btfetch's node), Beat This!'s float16 spectrograms are
     cast for its layers (conv2d refuses a HalfTensor with float32 weights); mixed precision leaves them."""
