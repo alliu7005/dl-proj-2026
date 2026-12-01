@@ -30,9 +30,9 @@ python scripts/audio_to_score.py recording.wav --v2
 
 | folder | what | parameters | trained run |
 |---|---|---|---|
-| `v2_labeller/` | **v2 note labeller.** A transformer encoder over a window of performed notes, with per-note heads: keep or delete, bar correction, position in the bar, written length, staff, grace / arpeggio / ornament flags. | 25.6M | `nl_gq` (step 40,000): half of its training windows from Gangqinpu's pop, folk, jazz and classical scores |
+| `v2_labeller/` | **v2 note labeller.** A transformer encoder over a window of performed notes, with per-note heads: keep or delete, bar correction, position in the bar, written length, staff, grace / arpeggio / ornament flags. | 25.6M | `nl_gq_mc` (step 50,000): half of its training windows from Gangqinpu's pop, folk, jazz and classical scores; the notes whose written rhythm contradicts the playing (a written triplet played straight) left out of its position and length targets |
 | `v2_meter/` | **v2 meter model.** A transformer over the piece's tracked beats (Beat This!) predicting bar starts, beat lengths and time signatures. A Viterbi search then decodes one consistent grid for the whole piece. `decode.json` holds its tuned decoder, including a prior on the written tempo. | 4.8M | `meter_v4_gq` (step 56,000): trained with Gangqinpu's pop, folk and jazz performances as half of every batch |
-| `seq2seq/` | **The seq2seq score model (Scoreformer).** An encoder-decoder that writes score tokens window by window, with beats as an input. | 44.9M | `sf_base_reg_cab_c128` |
+| `seq2seq/` | **The seq2seq score model (Scoreformer).** An encoder-decoder that writes score tokens window by window, with beats as an input. | 44.9M | `sf_c128_gq30`: 30% of its training windows from Gangqinpu (until 2026-12-01: `sf_base_reg_cab_c128`, classical only) |
 
 - **The folders change as training goes on.** `manifest.json` says which run each folder holds
   (`models.<folder>.source_run`, its test scores, and `history`). A newly trained run replaces
@@ -55,7 +55,7 @@ python scripts/audio_to_score.py recording.wav --v2
 - **Real Transkun V2 transcriptions** of the ASAP performances whose audio Transkun never trained
   on (MAESTRO's test and validation audio).
 - **PianoCoRe's PERiScoPe subset**: Transkun V2 transcriptions aligned note by note to scores.
-- **Gangqinpu** (Wayne42/gangqinpu, CC BY-NC-SA 4.0, the meter model): web piano recordings of
+- **Gangqinpu** (Wayne42/gangqinpu, CC BY-NC-SA 4.0; all three models): web piano recordings of
   pop, folk, jazz and classical arrangements, Transkun V2 transcriptions aligned to their scores.
   Its training split only; its test split holds every score close to one of our test pieces.
 - **Test split:** Beyer & Dai's, 14 pieces / 59 performances. 24 of the performances have a real
@@ -70,13 +70,20 @@ lower is better. MUSTER mean on real audio (24 performances, transcribed by Tran
 | system | MUSTER mean real / clean |
 |---|---|
 | Beyer & Dai (ISMIR 2024, their checkpoint) | 11.14 / 11.05 |
-| seq2seq (`seq2seq/`, meter decoding) | 10.65 / 11.74 |
+| **seq2seq (`seq2seq/` = `sf_c128_gq30`, meter decoding)** | **10.18** / 11.45 |
+| seq2seq before it (`sf_base_reg_cab_c128`, classical only) | 10.65 / 11.74 |
 | v2 (`v2_meter` = `meter_v4_gq` + `v2_labeller`, at these settings) | 12.70 / 15.18 |
 | v2 with the classical-only meter model (`meter_v3`, release v2-round4) | 12.31 / 14.53 |
 
 - **Outside classical piano** (58 Gangqinpu test pieces, mostly pop, transcribed from their
-  recordings; MUSTER mean): this v2 (`nl_gq` + `meter_v4_gq`) 4.00, seq2seq 7.69, Beyer & Dai
-  8.07, v2 with the classical-only models 6.18. On ASAP, v2 with these models: 12.71 / 14.86.
+  recordings; MUSTER mean): seq2seq (`sf_c128_gq30`) 3.87, v2 (`nl_gq` + `meter_v4_gq`) 4.00,
+  Beyer & Dai 8.07; the classical-only models: v2 6.18, seq2seq 7.69. On ASAP, v2 with these models:
+  12.71 / 14.86.
+- **Why the seq2seq model changed:** trained with Gangqinpu, its error is lower than the one before on
+  all four conditions (ASAP real / clean, Gangqinpu real / aligned notes: 10.18 / 11.45 / 3.87 / 3.98
+  against 10.65 / 11.74 / 7.69 / 7.64), and lower than v2's (`nl_gq` + `meter_v4_gq`, 12.79 / 15.01 /
+  4.13 / 4.52) on the same four: beyond chance on ASAP real and clean and on Gangqinpu's aligned notes,
+  within chance on Gangqinpu's recordings (paired over pieces, 95% bootstrap).
 - **Why the default meter model is the Gangqinpu one:** people bring songs, not only classical
   pieces. On Gangqinpu's real recordings, `meter_v4_gq` gets the time signature right 0.79 of the
   time against 0.54 for `meter_v3`, and the note-value level 0.75 against 0.65. On the classical
@@ -104,10 +111,10 @@ lower is better. MUSTER mean on real audio (24 performances, transcribed by Tran
   audio, which tracks worse than a recording: v2's error on clean MIDI is 2.8 points higher than
   with the recording's beats.
 - **Glissandi and very fast runs** come out as many short notes.
-- **Repertoire:** solo piano, mostly classical. The training scores are ASAP's composers and
-  PERiScoPe's pieces.
+- **Repertoire:** solo piano. The training scores are ASAP's composers, PERiScoPe's pieces and
+  Gangqinpu's training split (pop, folk, jazz and classical arrangements).
 - **Not checked:** other instruments, other transcribers (beyond a Kong et al. robustness test),
-  and pop or jazz notation.
+  and notation conventions beyond Gangqinpu's (its test split is 58 pieces).
 
 ## License
 
