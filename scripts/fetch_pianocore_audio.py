@@ -95,7 +95,8 @@ def main(argv=None, download=None, opener=urllib.request.urlopen):
     elif "performance_id" not in sel:
         print(f"no performance_id and no {args.meta}: links looked up by id", flush=True)
         sel = sel.assign(performance_id=sel["id"])
-    perf_of = dict(zip(sel["id"].astype(str), sel["performance_id"].fillna("").astype(str)))
+    # the source's id carries the link; a row the metadata does not list falls back to its own id
+    perf_of = {i: p or i for i, p in zip(sel["id"].astype(str), sel["performance_id"].fillna("").astype(str))}
     audio = d / "audio"
     audio.mkdir(parents=True, exist_ok=True)
     rep_f = audio / "fetch_report.json"
@@ -110,7 +111,7 @@ def main(argv=None, download=None, opener=urllib.request.urlopen):
             continue
         if report.get(pid) == "unavailable" or (report.get(pid, "").startswith("error") and not args.retry_failed):
             continue
-        url = link_of(perf_of.get(pid) or pid, atepp)   # the source's id carries the link; files keep ``id``
+        url = link_of(perf_of[pid], atepp)              # files keep ``id``
         if url is None:
             report[pid] = "no link"
             continue

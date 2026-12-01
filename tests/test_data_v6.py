@@ -76,11 +76,23 @@ def test_links():
             if "9rDGc69FQcY" in url:
                 raise RuntimeError("Video unavailable")
             Path(str(stem) + ".mp3").write_bytes(b"x")
-        rep = main(["--dir", str(d), "--atepp-meta", str(t / "meta.csv"), "--sleep", "0"], download=download)
+        no_meta = ["--meta", str(t / "missing.parquet")]       # not the default path's (PACE has it)
+        rep = main(["--dir", str(d), "--atepp-meta", str(t / "meta.csv"), "--sleep", "0", *no_meta], download=download)
         assert rep == {"ATEPP_00007": "ok", "ATEPP_00008": "no link", "GiantMIDI_9rDGc69FQcY": "unavailable"}
         calls.clear()
-        main(["--dir", str(d), "--atepp-meta", str(t / "meta.csv"), "--sleep", "0"], download=download)
+        main(["--dir", str(d), "--atepp-meta", str(t / "meta.csv"), "--sleep", "0", *no_meta], download=download)
         assert calls == []                                       # done or unavailable: nothing again
+        # metadata that does not list these ids: each falls back to its own id, as with none (it failed
+        # on PACE, 2026-11-30: ATEPP's links were never read, the ATEPP row was "no link")
+        g = t / "unlisted"
+        g.mkdir()
+        pd.DataFrame({"id": ["ATEPP_00007", "ATEPP_00008"]}).to_parquet(g / "selection.parquet")
+        pd.DataFrame({"id": ["PianoCoRe_1"], "performance_id": ["ATEPP_00001"]}).to_parquet(t / "other_meta.parquet")
+        calls.clear()
+        rep = main(["--dir", str(g), "--atepp-meta", str(t / "meta.csv"), "--meta", str(t / "other_meta.parquet"),
+                    "--sleep", "0"], download=download)
+        assert rep == {"ATEPP_00007": "ok", "ATEPP_00008": "no link"}, rep
+        assert calls == ["https://www.youtube.com/watch?v=2pNrdpv2n0Q"]
         # PianoCoRe's real rows: ``id`` is its own (PianoCoRe_...), the source's id is performance_id;
         # a selection without that column takes it from metadata.parquet. Files are named by ``id``.
         # A run that found "no link" before (the old lookup by ``id``) tries them again.
@@ -229,17 +241,19 @@ def test_off_keyboard_notes_dropped():
             break
     assert row is not None, "no usable PianoCoRe row"
     orig, _ = load_performance(row["performance_midi_bytes"])
-    extra = orig[[5, 6, 7, 8]].copy()            # at the times of real notes: inside the aligned span
+    mid = len(orig) // 2 + np.arange(4)          # mid-piece, at real notes' times: inside the aligned span
+    extra = orig[mid].copy()
     extra[:, 0] = [18, 20, 109, 115]
     with tempfile.TemporaryDirectory() as t:
-        midi = Path(t) / "t.mid"
-        write_midi(np.concatenate([orig, extra]), midi)
-        a = pianocore_performance(row, measures, sh)
-        b = pianocore_performance(dict(row, transcription_midi_bytes=midi.read_bytes()), measures, sh)
-    assert not isinstance(b, str), b
-    assert b[3]["dropped_off_keyboard"] == 4 and a[3]["dropped_off_keyboard"] == 0
+        with_extra, without = Path(t) / "with.mid", Path(t) / "without.mid"
+        write_midi(np.concatenate([orig, extra]), with_extra)
+        write_midi(orig, without)                # the same MIDI round trip, without the extra notes
+        a = pianocore_performance(dict(row, transcription_midi_bytes=without.read_bytes()), measures, sh)
+        b = pianocore_performance(dict(row, transcription_midi_bytes=with_extra.read_bytes()), measures, sh)
+    assert not isinstance(a, str) and not isinstance(b, str), (a, b)
+    assert b[3]["dropped_off_keyboard"] == a[3]["dropped_off_keyboard"] + 4, (a[3], b[3])
     assert ((b[0][:, 0] >= 21) & (b[0][:, 0] <= 108)).all()
-    assert len(b[0]) == len(a[0])
+    assert len(b[0]) == len(a[0]) and np.array_equal(b[0], a[0])
     ts = np.linspace(float(orig[:, 1].min()) + 1, float(orig[:, 1].max()) - 1, 7)
     assert np.allclose(np.asarray(a[2].tm(ts)), np.asarray(b[2].tm(ts)))
 
