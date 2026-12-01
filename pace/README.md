@@ -1043,6 +1043,7 @@ retrains the meter model on each version's beats. Run it as steps 3b, 4 and 5 of
 ```bash
 bash pace/v2_btft.sh                    # stage 1, train (4 jobs): refuses before pace/v2_data.sh's build
 STAGE=finetune bash pace/v2_btft.sh     # stage 2, the 10 fine-tunes (8 jobs)
+STAGE=resume bash pace/v2_btft.sh       # stage 2 queued: one resume job per unfinished fine-tune instead of ftres / ftmres
 STAGE=use bash pace/v2_btft.sh          # stage 3, beats, meter models, whole pieces (8 jobs)
 # compute nodes without internet: fetch on the login node first (tmux), then FETCHED=1 bash pace/v2_btft.sh
 python scripts/fetch_beat_this_data.py --exclude asap
@@ -1055,6 +1056,11 @@ python scripts/fetch_beat_this_data.py --exclude asap
 | `btbase`, `btbase2` | Beat This! from scratch without ASAP, its recipe (`bt_noasap`) | `btfetch` |
 | `ftfull`, `ft01`, `ft23`, `ftres` (stage 2) | `bt_ft_full`, `bt_ft_fold0`-`3`; any not finished resumed | stage 1 |
 | `ftmfull`, `ftm01`, `ftm23`, `ftmres` | the same for the multi-task `bt_ftm_*` | stage 1 |
+| `ftrfull`, `ftr0`-`3`, `ftmr...` (`STAGE=resume`) | each unfinished fine-tune resumed, up to 3.5 h; the pending `ftres` / `ftmres` cancelled, a pending `btprep` made to wait for these and `mresume` | the job training that run |
+
+The fine-tuning recipe is 10 epochs (`scripts/train_beat_this.py` `FT_RECIPE`; 20 until 2026-12-01: `bt_ft_full`
+gained 0.008 beat / downbeat F from epoch 4 to 9 while its validation loss rose, at 0.75 h an epoch). A run
+already at or past the recipe's epochs is finished with its weights as they are.
 | `btprep` (stage 3) | both model sets (`outputs/beat_this/bt_ft*/models.json`); Gangqinpu's recordings tracked by both, the evaluation's by both full models (tags `ft`, `ftm`); renders against recordings for the released tracker and both new ones (`outputs/render_check_*/render_check.md`: read them before trusting `meter_v6_ft*`, whose rendered training beats should be no cleaner than real ones) | stage 2 |
 | `bttrack0`-`2` | every training performance rendered once and tracked by both sets, each piece by its fold's models | `btprep` |
 | `btmeter`, `btmeter2` | `meter_v6_ft`, `meter_v6_ftm` (the v6 recipe, each on its tracker's beats only) | the shards |

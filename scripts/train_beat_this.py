@@ -17,9 +17,13 @@ spectrograms/<dataset>.npz) are linked into the run's own data folder, the --exc
 --fold k: the datasets' 8-folds.split parts other than k train, part k validates (our export
 writes K folds there); without it single.split's train / val (or train on both with --no-val).
 --init: start from a checkpoint's weights (a path or a Beat This! name such as final0), a new
-optimiser and schedule. --finetune: a fine-tuning recipe (lr 1e-4, 200 warmup steps, 20 epochs,
-no precomputed pitch / tempo variants, which our export does not make). --max-hours stops cleanly
-before a job's limit; run again, it resumes (last.ckpt). Writes outputs/beat_this/<name>/: last.ckpt
+optimiser and schedule. --finetune: a fine-tuning recipe (lr 1e-4, 200 warmup steps, 10 epochs,
+no precomputed pitch / tempo variants, which our export does not make). It was 20 epochs until
+2026-12-01: bt_ft_full's validation F moved from 0.849 to 0.857 (beat) and 0.757 to 0.765 (downbeat)
+between epochs 4 and 9 while its validation loss rose, at 0.75 h an epoch. --max-hours stops cleanly
+before a job's limit; run again, it resumes (last.ckpt). A run whose last.ckpt already has the epochs
+asked for, or more (one started under the longer recipe; Lightning refuses to resume past max_epochs),
+is finished with those weights as they are. Writes outputs/beat_this/<name>/: last.ckpt
 (to resume), final.ckpt (the weights only: beat_this.inference loads it), status.json, metrics.csv.
 --multitask: a head for each frame's time signature as well (the export's .meter files;
 src/bt_multitask.py), its loss added (--meter-weight); dropped from final.ckpt.
@@ -37,7 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-FT_RECIPE = {"lr": 1e-4, "warmup": 200, "max_epochs": 20, "pitch": False, "tempo": False}
+FT_RECIPE = {"lr": 1e-4, "warmup": 200, "max_epochs": 10, "pitch": False, "tempo": False}
 
 
 def link(src: Path, dst: Path):
@@ -91,6 +95,17 @@ def batch_to_float32(batch, dataloader_idx: int = 0):
     if isinstance(batch, dict):
         return {k: v.float() if torch.is_tensor(v) and v.dtype == torch.float16 else v for k, v in batch.items()}
     return batch
+
+
+def epochs_done(ckpt_path: Path) -> int:
+    """The epochs a Lightning checkpoint has completed: its fit loop's count (the end-of-job save and the
+    every-epoch last.ckpt both keep it), else its "epoch"."""
+    import torch
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    try:
+        return int(ck["loops"]["fit_loop"]["epoch_progress"]["current"]["completed"])
+    except (KeyError, TypeError):
+        return int(ck.get("epoch", 0))
 
 
 def save_weights(ckpt_path: Path, out: Path):
@@ -198,6 +213,17 @@ def main(argv=None):
     if (run / "final.ckpt").exists():
         print(f"{run}: finished already", flush=True)
         return run
+    resume = run / "last.ckpt"
+    if resume.exists() and (done := epochs_done(resume)) >= epochs:
+        # trained this far already (a fine-tune started under the 20-epoch recipe): Lightning would refuse
+        # to resume past max_epochs, so it is finished with these weights
+        save_weights(resume, run / "final.ckpt")
+        sf = run / "status.json"
+        status = json.loads(sf.read_text()) if sf.exists() else {"name": args.name}
+        status.update(epochs_done=done, max_epochs=epochs, done=True)
+        sf.write_text(json.dumps(status, indent=1, default=str))
+        print(f"{args.name}: finished: {done} epochs trained, {epochs} asked for", flush=True)
+        return run
     pl.seed_everything(args.seed, workers=True)
     names = stage(args.data, run, [d for d in args.datasets.split(",") if d], [d for d in args.exclude.split(",") if d])
     aug = {}
@@ -230,7 +256,6 @@ def main(argv=None):
                        pos_weights=pos_weights, head_dim=32, loss_type="shift_tolerant_weighted_bce",
                        warmup_steps=warmup, max_epochs=epochs, use_dbn=False, eval_trim_beats=5,
                        sum_head=True, partial_transformers=True, **extra)
-    resume = run / "last.ckpt"
     if args.init and not resume.exists():
         state = load_checkpoint(args.init, device="cpu")["state_dict"]
         missing, unexpected = model.load_state_dict(state, strict=False)
