@@ -63,7 +63,8 @@
 #                          that reads PM2S as well gets its beats there too)
 #   beatdecode <nl>...     the labeller's beat decoding (src/beat_decode.py) tuned on validation
 #                          (scripts/tune_beat_decode.py: <nl>/beat_decode.json), the labeller
-#                          evaluated with it (true grid, meter_v4_gq's grids: modes *_bd), published
+#                          evaluated with it (true grid, meter_v4_gq's grids: modes *_bd), published;
+#                          a labeller tuned after its best.pt was written is left alone
 #   localtempo <meter>     <meter>_lt: the same checkpoint with the decoder's local tempo term
 #                          (src/meter.py local_tempo_logprior) tuned on validation and evaluated
 #   piecetempo <meter>     <meter>_pt: the same checkpoint with the decoder's piece-tempo prior
@@ -377,6 +378,9 @@ case "$task" in
     ok=0
     for nl in "$@"; do
       if ! done_run "$nl"; then echo "$nl: skipped, not finished"; ok=1; continue; fi
+      if [ "outputs/runs/$nl/beat_decode.json" -nt "outputs/runs/$nl/best.pt" ]; then
+        echo "$nl: beat decoding tuned already"; continue
+      fi
       python scripts/tune_beat_decode.py --run "$nl" --normal-priority || { ok=1; continue; }
       python scripts/eval_labeller.py --run "$nl" --beat-decode --normal-priority || ok=1
       python scripts/eval_labeller.py --run "$nl" --beat-decode --grid meter:meter_v4_gq --conditions "$EVAL_CONDITIONS" \

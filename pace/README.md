@@ -986,6 +986,7 @@ STAGE=build bash pace/v2_data.sh      # stage 2, re-transcription and the rebuil
 STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces (12 jobs with the PM2S arm)
 STAGE=pm2s bash pace/v2_data.sh       # the PM2S arm alone (4 jobs), if stage 3 went in without it
 STAGE=extend bash pace/v2_data.sh     # the meter models early stopping ended too soon: on to their last step (2-3 jobs)
+STAGE=evals bash pace/v2_data.sh      # the whole pieces again, the labellers' beat decoding tuned first (11-13 jobs)
 COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
 ```
 
@@ -1006,7 +1007,7 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   (note encoder). Not published (`PUBLISH=0`) until compared: whole pieces against `nl_gq_mc + meter_v4_gq`.
 - **The PM2S arm** (stage 3, when `outputs/runs/pm2s_hos/best.pt` is here): PM2S (`pm2s_hos`) on the v6
   training data's notes (`mpmtrack`), `meter_v6_pmhs` trained for its beats (`mpm`, `mpmres`: round 9's
-  `meter_v4_gq_pmhs` recipe, 80k steps), whole pieces on PM2S's beats (`mpmeval`). It needs
+  `meter_v4_gq_pmhs` recipe, 80k steps), whole pieces on PM2S's beats (`mpmev1`-`2`). It needs
   `outputs/runs/pm2s_hos/best.pt`, `configs/beat_noise_pm2s_hos.json` and `outputs/runs/meter_v4_gq_pmhs/best.pt`
   (trained on Michael's account: copied in). If stage 3 went in without them, `STAGE=pm2s` adds only the arm,
   behind the stage 3 jobs still queued (`mtests`, `mresume`, found by name), and makes a pending `mfinal`
@@ -1019,6 +1020,17 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   `mext` (`meter_v6`, `_s1`, `_ne`, `_noaria`) and `mextl` (`_large`, `_large_s1`) after a queued
   `mresume`, `mpmext` (`meter_v6_pmhs`, then its PM2S evaluation) after `mpmres` when `mpm` started with
   the old recipe; a pending `meval` is made to wait for `mext` / `mextl`, a pending `mpmeval` for `mpmext`.
+- **The whole pieces, two systems a job, each labeller's beat decoding tuned first.** Every v6 system is
+  `_bd` (the labeller's tuned beat decoding, as the release), and no v6 labeller had `beat_decode.json`:
+  on 2026-12-02 `meval` and `mpmeval` skipped every v6 system and scored the release alone; and 13 systems
+  at 50-75 min each, on ASAP and Gangqinpu, do not fit one 8 h job. Stage 3's `mresume` now tunes the three
+  (`pace/v2_jobs.sh beatdecode`, which leaves a labeller tuned after its `best.pt` alone), and the whole
+  pieces go `PER_JOB` (2) systems a job: `mev1`-`3` (`nl_v6` on each v6 meter model and on `meter_v4_gq`),
+  `mevl1`-`3` (`nl_v6_large` the same), `mevn1` (`nl_v6_noaria + meter_v6_noaria`, the release),
+  `mpmev1`-`2` (PM2S's beats), each system `,missing` (a job run again scores only what it has not).
+  `STAGE=evals`, with the models done, runs them again: `mbd`, `mbdl`, `mbdn` tune `nl_v6`, `nl_v6_large`,
+  `nl_v6_noaria`; each labeller's whole pieces after its own; `mfinal` after them all; a pending
+  `bteval` (`pace/v2_btft.sh`, `nl_v6`'s systems on the fine-tuned trackers' beats) made to wait for `mbd`.
 - The current `data/processed` is kept as `data/processed_pre_v6`.
 
 To bring the results back:

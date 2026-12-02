@@ -1900,6 +1900,19 @@ it had never stopped (`STAGE=extend bash pace/v2_data.sh`: `mext`, `mextl`, `mpm
 `mpmeval` wait for them). The note encoder (`meter_v6_ne`), which overfit at 4k steps on the smaller data,
 is the best v6 meter model on validation.
 
+Extended to 80k steps (2026-12-02), the early-stopped runs gained what the early stop had cost them: on
+validation `meter_v6` 0.744 -> 0.767, `meter_v6_noaria` 0.753 -> 0.768, `meter_v6_large` 0.750 -> 0.783,
+`meter_v6_large_s1` 0.734 -> 0.778, most of them best at 74-80k (`meter_v6_ne` stays 0.807, best at 48k).
+The large models now lead the base ones (0.776 for `meter_v6_s1`), level with the release's `meter_v4_gq`
+(0.781), and without Aria-MIDI's works the score is the same (0.768 against 0.767). On Gangqinpu's real
+recordings with Beat This!'s beats every v6 meter model scores downbeat F 0.718-0.728 and time signature
+0.81-0.83 (the tracker's own downbeat F 0.661). The same day the whole-piece jobs scored only the release:
+every v6 system is `_bd`, and no v6 labeller had its beat decoding tuned (`beat_decode.json`), so
+`system_scores.py` skipped them; stage 3 now tunes them in `mresume`, and `STAGE=evals bash pace/v2_data.sh`
+tunes them (`mbd`, `mbdl`, `mbdn`) and scores the 15 systems two to a job. The fine-tunes' resumes failed
+too: Lightning 2.6 loads a checkpoint weights-only, which refused the numpy scalars in `last.ckpt`;
+`scripts/train_beat_this.py` loads its own checkpoint in full since.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A

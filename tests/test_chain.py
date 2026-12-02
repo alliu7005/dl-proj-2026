@@ -1,7 +1,8 @@
 """Tests for queueing the v6 stages behind each other (AFTER=<Slurm dependency> in pace/v2_data.sh and
-pace/v2_btft.sh), pace/v2_data.sh's PM2S arm (in stage 3, or alone with STAGE=pm2s) and its STAGE=extend
-(with pace/v2_jobs.sh's extend task), run with stand-ins for sbatch, squeue (QUEUED="name=id ..." are
-the jobs queued) and scontrol (calls logged)."""
+pace/v2_btft.sh), pace/v2_data.sh's PM2S arm (in stage 3, or alone with STAGE=pm2s), its whole pieces
+(PER_JOB systems a job; STAGE=evals) and its STAGE=extend (with pace/v2_jobs.sh's extend and beatdecode
+tasks), run with stand-ins for sbatch, squeue (QUEUED="name=id ..." are the jobs queued; -n takes a
+comma-separated list, as Slurm's) and scontrol (calls logged)."""
 from __future__ import annotations
 
 import os
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SBATCH = ('#!/bin/bash\nn=$(( $(cat "$SUBMITS.n" 2>/dev/null || echo 100) + 1 ))\n'
           'echo $n > "$SUBMITS.n"\nprintf "%s\\t%s\\n" "$n" "$*" >> "$SUBMITS"\necho $n\n')
 SQUEUE = ('#!/bin/bash\nn="" st=""\nwhile [ $# -gt 0 ]; do case $1 in -n) n=$2; shift ;; -t) st=$2; shift ;; esac; shift; done\n'
-          'for kv in $QUEUED; do name=${kv%%=*}; [ "$name" = "$n" ] || continue\n'
+          'for kv in $QUEUED; do name=${kv%%=*}; case ",$n," in *",$name,"*) ;; *) continue ;; esac\n'
           '  r=0; for x in $RUNNING; do [ "$x" = "$name" ] && r=1; done\n'
           '  [ "$st" = PENDING ] && [ $r = 1 ] && continue\n'
           '  [ "$st" = RUNNING ] && [ $r = 0 ] && continue\n'
@@ -83,8 +84,8 @@ def test_data_train_after():
         return
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "train", "AFTER": "afterok:9001"})
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list(jobs) == ["mtests", "mnl", "mnll", "mmeter", "mmeterl", "mresume", "meval",
-                          "mpmtrack", "mpm", "mpmres", "mpmeval", "mfinal"], list(jobs)
+    assert list(jobs) == ["mtests", "mnl", "mnll", "mmeter", "mmeterl", "mresume"] + EVALS + \
+        ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mfinal"], list(jobs)
     i = {k: v[0] for k, v in jobs.items()}
     assert dep(jobs["mtests"][1]) == "afterok:9001" and "--kill-on-invalid-dep=yes" in jobs["mtests"][1]
     for j in ("mnl", "mnll", "mmeter", "mmeterl", "mpmtrack"):
@@ -93,23 +94,50 @@ def test_data_train_after():
     # the jobs waiting for others to end also need the tests to pass, and are cancelled if they fail
     g = f",afterok:{i['mtests']}"
     assert dep(jobs["mresume"][1]) == f"afterany:{i['mnl']}:{i['mnll']}:{i['mmeter']}:{i['mmeterl']}{g}"
-    assert dep(jobs["meval"][1]) == f"afterany:{i['mresume']}{g}"
+    # mresume tunes each v6 labeller's beat decoding (every v6 system is _bd) before the whole pieces
+    assert "beatdecode nl_v6 nl_v6_noaria nl_v6_large" in jobs["mresume"][1]
+    assert "trackers meter_v6 meter_v6_s1" in jobs["mresume"][1]
+    for j in EVALS:
+        assert dep(jobs[j][1]) == f"afterany:{i['mresume']}{g}", j
     assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']}{g}"
-    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:{i['mresume']}{g}"
-    assert dep(jobs["mfinal"][1]) == f"afterany:{i['meval']}:{i['mpmeval']}{g}"
+    for j in ("mpmev1", "mpmev2"):
+        assert dep(jobs[j][1]) == f"afterany:{i['mpmres']}:{i['mresume']}{g}", j
+    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(i[j] for j in EVALS + ["mpmev1", "mpmev2"]) + g
+    check_specs(jobs)
     for j in jobs:
         assert "--kill-on-invalid-dep=yes" in jobs[j][1], j
     assert sum("9001" in c for _, c in jobs.values()) == 1
-    for j in ("mpmtrack", "mpm", "mpmres", "mpmeval"):
+    for j in ("mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2"):
         c = jobs[j][1]
         assert "outputs/runs/pm2s_hos/best.pt" in c and "PM2S_TAG=hos" in c, j
     assert "track_meter_data.py --trackers pm2s" in jobs["mpmtrack"][1]
     assert "meters meter_v6_pmhs && bash pace/v2_jobs.sh trackers meter_v6_pmhs" in jobs["mpm"][1]
-    e = jobs["mpmeval"][1]
-    for spec in ("nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm", "nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm",
-                 "nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"):
-        assert e.count(spec) == 2, spec   # ASAP and Gangqinpu
-    assert "PM2S_WEIGHTS" not in jobs["meval"][1]   # the Beat This! systems keep the released tracker
+    for j in EVALS:
+        assert "PM2S_WEIGHTS" not in jobs[j][1], j   # the Beat This! systems keep the released tracker
+
+
+EVALS = ["mev1", "mev2", "mev3", "mevl1", "mevl2", "mevl3", "mevn1"]
+
+
+def check_specs(jobs: dict, pm2s: bool = True):
+    """Every v6 system in the whole-piece jobs, two a job, each on ASAP and Gangqinpu, ",missing" added (a job
+    run again scores only what it has not); a job fails if either part does."""
+    want = {"mev1": ["nl_v6+meter_v4_gq", "nl_v6+meter_v6"], "mev2": ["nl_v6+meter_v6_s1", "nl_v6+meter_v6_ne"],
+            "mev3": ["nl_v6+meter_v6_large", "nl_v6+meter_v6_large_s1"],
+            "mevl1": ["nl_v6_large+meter_v4_gq", "nl_v6_large+meter_v6"],
+            "mevl2": ["nl_v6_large+meter_v6_s1", "nl_v6_large+meter_v6_ne"],
+            "mevl3": ["nl_v6_large+meter_v6_large", "nl_v6_large+meter_v6_large_s1"],
+            "mevn1": ["nl_v6_noaria+meter_v6_noaria", "nl_gq_mc+meter_v4_gq"]}
+    for j, systems in want.items():
+        c = jobs[j][1]
+        for s in systems:
+            assert c.count(f" {s}:tidy,d95,bd,missing") == 2, (j, s)   # ASAP and Gangqinpu
+        assert c.count(":tidy,d95,bd,missing") == 4 and "-t 8:00:00" in c and "--gres=gpu:1" in c, j
+        assert "|| rc=1" in c and "exit $rc" in c and "--conditions gangqinpu,gangqinpu_real" in c, j
+    if pm2s:
+        assert jobs["mpmev1"][1].count("nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
+        assert jobs["mpmev1"][1].count("nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
+        assert jobs["mpmev2"][1].count("nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
 
 
 def test_data_train_without_pm2s_or_after():
@@ -121,8 +149,8 @@ def test_data_train_without_pm2s_or_after():
     r, jobs = run("pace/v2_data.sh", DATA_FILES, {"STAGE": "train", "AFTER": "afterok:9001"})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PM2S arm left out" in r.stdout
-    assert "mpm" not in jobs and len(jobs) == 8
-    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['meval'][0]},afterok:{jobs['mtests'][0]}"
+    assert "mpm" not in jobs and len(jobs) == 14
+    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(jobs[j][0] for j in EVALS) + f",afterok:{jobs['mtests'][0]}"
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES[:2], {"STAGE": "train", "AFTER": "afterok:9001"})
     assert "PM2S arm left out" in r.stdout and "mpm" not in jobs
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "train"})
@@ -142,15 +170,16 @@ def test_data_pm2s_joins_queue():
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "pm2s", "QUEUED": STAGE3,
                                                                "DEP_OF": "7418939"}, calls)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmeval"], list(jobs)
+    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2"], list(jobs)
     i = {k: v[0] for k, v in jobs.items()}
     assert dep(jobs["mpmtrack"][1]) == "afterok:7418933" and "--kill-on-invalid-dep=yes" in jobs["mpmtrack"][1]
     assert dep(jobs["mpm"][1]) == f"afterok:{i['mpmtrack']}"
     assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']},afterok:7418933"
-    assert dep(jobs["mpmeval"][1]) == f"afterany:{i['mpmres']}:7418938,afterok:7418933"
+    for j in ("mpmev1", "mpmev2"):
+        assert dep(jobs[j][1]) == f"afterany:{i['mpmres']}:7418938,afterok:7418933", j
     for j in jobs:
         assert "outputs/runs/pm2s_hos/best.pt" in jobs[j][1] and "PM2S_TAG=hos" in jobs[j][1], j
-    assert f"update JobId=7418940 Dependency=afterany:7418939,afterany:{i['mpmeval']}" in calls, calls
+    assert f"update JobId=7418940 Dependency=afterany:7418939,afterany:{i['mpmev1']}:{i['mpmev2']}" in calls, calls
     assert "mfinal (job 7418940) now also waits for" in r.stdout
 
 
@@ -165,15 +194,17 @@ def test_data_pm2s_after_stage3():
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES + [done, "data/processed_pre_v6/x"],
                   {"STAGE": "pm2s"}, calls)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmeval", "mfinal"], list(jobs)
+    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mfinal"], list(jobs)
     assert dep(jobs["mpmtrack"][1]) is None and not calls
-    assert dep(jobs["mpmeval"][1]) == f"afterany:{jobs['mpmres'][0]}"
-    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['mpmeval'][0]}"
+    assert dep(jobs["mpmev1"][1]) == dep(jobs["mpmev2"][1]) == f"afterany:{jobs['mpmres'][0]}"
+    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['mpmev1'][0]}:{jobs['mpmev2'][0]}"
     assert "beyer_dai.py score" in jobs["mfinal"][1]
     base = DATA_FILES + [done, "data/processed_pre_v6/x"]
     r, jobs = run("pace/v2_data.sh", base + PM2S_FILES[:2], {"STAGE": "pm2s"})
     assert r.returncode == 1 and "meter_v4_gq_pmhs" in r.stdout and not jobs
     r, jobs = run("pace/v2_data.sh", base + PM2S_FILES, {"STAGE": "pm2s", "QUEUED": STAGE3 + " mpm=5"})
+    assert r.returncode == 1 and "submitted" in r.stdout and not jobs
+    r, jobs = run("pace/v2_data.sh", base + PM2S_FILES, {"STAGE": "pm2s", "QUEUED": "mpmev2=5"})
     assert r.returncode == 1 and "submitted" in r.stdout and not jobs
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES + ["data/processed_pre_v6/x"], {"STAGE": "pm2s"})
     assert r.returncode == 1 and "nl_v6 not done" in r.stdout and not jobs
@@ -327,10 +358,64 @@ def test_data_extend():
     assert r.returncode == 0 and list(jobs) == ["mext", "mextl"], list(jobs)
 
 
-def run_jobs(task: list, runs: dict, eval_newer: tuple = ()) -> tuple[subprocess.CompletedProcess, list]:
+V6_DONE = [(f"outputs/runs/{r}/status.json", '{"phase": "done"}') for r in
+           ("nl_v6", "nl_v6_large", "nl_v6_noaria", "meter_v6", "meter_v6_s1", "meter_v6_ne", "meter_v6_noaria",
+            "meter_v6_large", "meter_v6_large_s1")]
+PMHS_DONE = ("outputs/runs/meter_v6_pmhs/status.json", '{"phase": "done"}')
+
+
+def test_data_evals():
+    """STAGE=evals as on 2026-12-02 (meval and mpmeval had scored the release alone: no v6 labeller's beat
+    decoding tuned): each labeller's tuned (PUBLISH=0) in its own job, its whole pieces after it, two
+    systems a job, ",missing"; the PM2S ones after nl_v6's; mfinal after them all; a pending bteval made
+    to wait for nl_v6's. Without the PM2S run: those left out. Refused with whole pieces queued or a
+    model not done."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    files = DATA_FILES + PM2S_FILES + V6_DONE + [PMHS_DONE]
+    calls = []
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "evals", "QUEUED": "btprep=7 bteval=8", "DEP_OF": "7"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mbd", "mbdl", "mbdn"] + EVALS + ["mpmev1", "mpmev2", "mfinal"], list(jobs)
+    i = {k: v[0] for k, v in jobs.items()}
+    for j, nl in (("mbd", "nl_v6"), ("mbdl", "nl_v6_large"), ("mbdn", "nl_v6_noaria")):
+        c = jobs[j][1]
+        assert dep(c) is None and f"PUBLISH=0 bash pace/v2_jobs.sh beatdecode {nl}" in c and c.endswith(nl), j
+        assert "--gres=gpu:1" in c, j
+    for j in ("mev1", "mev2", "mev3", "mpmev1", "mpmev2"):
+        assert dep(jobs[j][1]) == f"afterany:{i['mbd']}", j
+    for j in ("mevl1", "mevl2", "mevl3"):
+        assert dep(jobs[j][1]) == f"afterany:{i['mbdl']}", j
+    assert dep(jobs["mevn1"][1]) == f"afterany:{i['mbdn']}"
+    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(i[j] for j in EVALS + ["mpmev1", "mpmev2"])
+    assert "beyer_dai.py score" in jobs["mfinal"][1]
+    for name, (_, c) in jobs.items():
+        assert "--kill-on-invalid-dep" not in c, name
+    check_specs(jobs)
+    assert calls == ["show job 8", f"update JobId=8 Dependency=afterany:7,afterany:{i['mbd']}"], calls
+    # without the PM2S run (or meter_v6_pmhs not done): those left out, with a note; no bteval: a note
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + V6_DONE, {"STAGE": "evals"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "mpmev1" not in jobs and "PM2S whole pieces left out" in r.stdout and "no bteval pending" in r.stdout
+    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(jobs[j][0] for j in EVALS)
+    # PER_JOB=3: three systems a job
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + V6_DONE, {"STAGE": "evals", "PER_JOB": "3"})
+    assert r.returncode == 0 and ["mev1", "mev2", "mevl1", "mevl2", "mevn1"] == [j for j in jobs if j.startswith("mev")]
+    assert jobs["mev1"][1].count(":tidy,d95,bd,missing") == 6
+    # refused: whole pieces queued (by STAGE=evals, or stage 3's), or a model not done
+    for q in ("mevl2=5", "meval=5", "mbd=5", "mfinal=5"):
+        r, jobs = run("pace/v2_data.sh", files, {"STAGE": "evals", "QUEUED": q})
+        assert r.returncode == 1 and "queued already" in r.stdout and not jobs, q
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + V6_DONE[1:], {"STAGE": "evals"})
+    assert r.returncode == 1 and "outputs/runs/nl_v6 is not done" in r.stdout and not jobs
+
+
+def run_jobs(task: list, runs: dict, eval_newer: tuple = (), newer: dict | None = None) -> tuple[subprocess.CompletedProcess, list]:
     """pace/v2_jobs.sh <task...> in a scratch repo whose outputs/runs/<name>/status.json are ``runs``
-    (each with a best.pt; an eval_meter.json newer than it for those in ``eval_newer``), python stood in
-    for (its -c calls run for real, the rest logged): (the run, the python calls)."""
+    (each with a best.pt; an eval_meter.json newer than it for those in ``eval_newer``, and the file
+    ``newer[name]``), python stood in for (its -c calls run for real, the rest logged): (the run, the
+    python calls)."""
     from tests.batch_env import batch_env
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
@@ -345,6 +430,8 @@ def run_jobs(task: list, runs: dict, eval_newer: tuple = ()) -> tuple[subprocess
             os.utime(d / "best.pt", (old, old))
             if name in eval_newer:
                 (d / "eval_meter.json").write_text("{}")
+            if newer and name in newer:
+                (d / newer[name]).write_text("{}")
         (tmp / "bin").mkdir()
         (tmp / "bin" / "python").write_text('#!/bin/bash\n[ "$1" = -c ] && exec "$REALPY" "$@"\n'
                                             'echo "python $*" >> "$CALLS"\nexit 0\n')
@@ -381,6 +468,23 @@ def test_jobs_extend():
     assert r.returncode == 0, r.stdout + r.stderr
     ev = [c for c in calls if "eval_meter.py" in c]
     assert len(ev) == 1 and "--run meter_v6 " in ev[0] + " ", calls
+
+
+def test_jobs_beatdecode():
+    """pace/v2_jobs.sh beatdecode: a labeller tuned, then evaluated with its decoding (true grid, meter grids);
+    one tuned after its best.pt was written left alone; one not finished fails the task."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    done = '{"phase": "done"}'
+    r, calls = run_jobs(["beatdecode", "nl_v6", "nl_v6_large"], {"nl_v6": done, "nl_v6_large": '{"phase": "train"}'})
+    assert r.returncode == 1 and "nl_v6_large: skipped, not finished" in r.stdout, r.stdout + r.stderr
+    assert [c.split()[1] for c in calls] == ["scripts/tune_beat_decode.py", "scripts/eval_labeller.py",
+                                             "scripts/eval_labeller.py"], calls
+    assert "--run nl_v6 " in calls[0] and "--beat-decode" in calls[1] and "--grid meter:meter_v4_gq" in calls[2]
+    # tuned after its best.pt: nothing to do
+    r, calls = run_jobs(["beatdecode", "nl_v6"], {"nl_v6": done}, newer={"nl_v6": "beat_decode.json"})
+    assert r.returncode == 0 and "nl_v6: beat decoding tuned already" in r.stdout and not calls, r.stdout + str(calls)
 
 
 def test_meter_recipe():
