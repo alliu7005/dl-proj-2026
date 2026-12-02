@@ -247,9 +247,15 @@ nl_flags() {
   esac
 }
 done_run() { grep -q '"phase": "done"' "outputs/runs/$1/status.json" 2>/dev/null; }
-PUBLISH=${PUBLISH:-1}
+PUBLISH=${PUBLISH:-1}   # 0: never; v6: the v6 models too (publish() below)
 publish() {  # a finished, evaluated run -> the Hugging Face repo (never fails the job)
   [ "$PUBLISH" = 0 ] && return 0
+  # the v6 models (pace/v2_data.sh, pace/v2_btft.sh) go up only once the whole-piece comparison picks
+  # one, by hand (scripts/publish_model.py) or with PUBLISH=v6: publish_model.py would make a run the
+  # demo's default on its component scores alone (2026-12-02: btmeter and btmeter2 ran without PUBLISH=0)
+  case "$1" in
+    *_v6*) [ "$PUBLISH" = v6 ] || { echo "$1: not published (a v6 model: PUBLISH=v6, or scripts/publish_model.py by hand)"; return 0; } ;;
+  esac
   python scripts/publish_model.py --run "outputs/runs/$1" || echo "$1: not published (see above; the job goes on)"
 }
 resume() { [ -f "outputs/runs/$1/last.pt" ] && echo --resume; }
