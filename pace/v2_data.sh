@@ -3,11 +3,13 @@
 # (on the login node from the repo root, after git pull, with the queue empty).
 #   bash pace/v2_data.sh                  # stage 1, fetch (7 jobs: PianoCoRe rows, YouTube, Gangqinpu)
 #   STAGE=build bash pace/v2_data.sh      # stage 2, after stage 1: re-transcription, the data rebuilt (4 jobs)
-#   STAGE=train bash pace/v2_data.sh      # stage 3, after stage 2: the v6 models and whole pieces (12 jobs)
-#   STAGE=pm2s bash pace/v2_data.sh       # stage 3's PM2S arm alone (4 jobs), when stage 3 was submitted
+#   STAGE=train bash pace/v2_data.sh      # stage 3, after stage 2: the v6 models and whole pieces (19 jobs)
+#   STAGE=pm2s bash pace/v2_data.sh       # stage 3's PM2S arm alone (5 jobs), when stage 3 was submitted
 #                                         # without it (pm2s_hos not here then): it joins the queued stage 3
 #   STAGE=extend bash pace/v2_data.sh     # stage 3's meter models early stopping ended too soon: on to
 #                                         # their last step (2-3 jobs), the whole pieces waiting for them
+#   STAGE=evals bash pace/v2_data.sh      # stage 3's whole pieces again, once its models are done: the
+#                                         # labellers' beat decoding tuned first (11-13 jobs)
 # AFTER=<Slurm dependency> (e.g. AFTER=afterok:123): every job of the stage that waits for nothing waits for
 # that instead, so a stage can be queued behind the one before it (stage 3 behind stage 2's dtrack); the
 # stage's checks that the earlier stage finished are then left to the jobs.
@@ -55,15 +57,19 @@
 #   mnl      nl_v6, nl_v6_noaria (base); mnll: nl_v6_large                                  mtests (ok)
 #   mmeter   meter_v6, meter_v6_s1, meter_v6_ne, meter_v6_noaria; mmeterl: meter_v6_large, mtests (ok)
 #            meter_v6_large_s1
-#   mresume  any not finished: resumed                                                     the four (any)
-#   meval    whole pieces, ASAP and Gangqinpu: each v6 labeller on each v6 meter, and     mresume (any)
-#            nl_gq_mc + meter_v4_gq (the release) to compare
+#   mresume  any not finished: resumed; each v6 labeller's beat decoding tuned (every     the four (any)
+#            v6 system is _bd); each meter model on Beat This!'s beats of the recordings
+#   mev1-3   whole pieces, ASAP and Gangqinpu, PER_JOB (2) systems a job: nl_v6 on each   mresume (any)
+#            v6 meter model and on meter_v4_gq; mevl1-3: nl_v6_large the same; mevn1:
+#            nl_v6_noaria + meter_v6_noaria, and nl_gq_mc + meter_v4_gq (the release)
 #   mpmtrack PM2S (the stably retrained pm2s_hos, round 9) on the v6 training data's notes  mtests (ok)
 #   mpm      meter_v6_pmhs (the v6 data for PM2S's beats) trained, tuned, evaluated with      mpmtrack (ok)
 #            PM2S's beats; mpmres: resumed if not finished                                    mpm (any)
-#   mpmeval  whole pieces with PM2S's beats, ASAP and Gangqinpu: nl_v6 + meter_v6_pmhs,       mpmres, mresume (any)
+#   mpmev1-2 whole pieces with PM2S's beats, ASAP and Gangqinpu: nl_v6 + meter_v6_pmhs,       mpmres, mresume (any)
 #            nl_v6 + meter_v4_gq_pmhs, the release's labeller + meter_v4_gq_pmhs
-#   mfinal   Beyer & Dai's metrics, paired.md                                               meval, mpmeval (any)
+#   mfinal   Beyer & Dai's metrics, paired.md                                               the whole pieces (any)
+# (meval and mpmeval until 2026-12-02: one job each, and no labeller's beat decoding tuned, so they
+# scored the release alone; 13 systems are also more than one 8 h job holds: see STAGE=evals.)
 # Why the PM2S arm: round 9's pm2s_hos with meter_v4_gq_pmhs beat the release by 2.33 MUSTER on real ASAP
 # and 0.33 on Gangqinpu (rounds 11-14's results, docs/experiments.md), the largest gain measured: whether
 # the v6 data adds to it is measured beside the Beat This! systems. Left out (with a note) when
@@ -82,6 +88,16 @@
 #   mpmext   meter_v6_pmhs the same, then its PM2S evaluation again; only when    mpmres, if queued (any)
 #            mpm is running or over (one still pending trains with --patience 0)
 # and a pending meval made to wait for mext and mextl too, a pending mpmeval for mpmext (scontrol update).
+#
+# STAGE=evals (2026-12-02: meval and mpmeval scored only the release's system: every v6 system is _bd,
+# the labeller's tuned beat decoding, and no v6 labeller had it tuned, so system_scores skipped them;
+# and 13 systems at 50-75 min each, on ASAP and Gangqinpu, do not fit one 8 h job): with stage 3's
+# models done (STAGE=extend too) and nothing of its whole pieces queued,
+#   mbd, mbdl, mbdn  nl_v6, nl_v6_large, nl_v6_noaria: beat decoding tuned, evaluated with it    -
+#   mev1-3, mevl1-3, mevn1, mpmev1-2  as in stage 3                                 their labeller's mbd* (any)
+#   mfinal   Beyer & Dai's metrics, paired.md                                       the whole pieces (any)
+# and a pending bteval (pace/v2_btft.sh: nl_v6's systems on the fine-tuned trackers' beats) made to
+# wait for mbd. Every system is scored ",missing": a job run again scores only what it has not.
 set -euo pipefail
 GPUS=${GPUS:-cuda13}
 G=(--gres=gpu:1 "--constraint=$GPUS")
@@ -95,7 +111,7 @@ COOKIES=${COOKIES:-}
 AFTER=${AFTER:-}
 PM_RUN=${PM_RUN:-pm2s_hos}
 PM_TAG=${PM_TAG:-hos}
-case "$STAGE" in fetch|build|train|pm2s|extend) ;; *) echo "STAGE must be fetch, build, train, pm2s or extend, not $STAGE"; exit 1 ;; esac
+case "$STAGE" in fetch|build|train|pm2s|extend|evals) ;; *) echo "STAGE must be fetch, build, train, pm2s, extend or evals, not $STAGE"; exit 1 ;; esac
 for f in "$PC/metadata.parquet" "$PC/periscope/selection.parquet" data/processed/vocab.json \
          data/processed/meter/train_gangqinpu.pkl data/raw/gangqinpu; do
   [ -e "$f" ] || { echo "no $f: run the earlier rounds first"; exit 1; }
@@ -135,6 +151,49 @@ add_dep() {
         | grep 'unfulfilled' | sed 's/(unfulfilled)//' | paste -sd, - || true)
   scontrol update JobId="$1" Dependency="${old:+$old,}afterany:$2"
 }
+# the whole pieces (ASAP real and clean, Gangqinpu): PER_JOB systems a job, as one system takes 50-75 min
+# on an H100 and about twice that on a MIG slice of a Blackwell card
+PER_JOB=${PER_JOB:-2}
+V6_RUNS="meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1"
+V6_GRIDS="meter_v4_gq meter_v6 meter_v6_s1 meter_v6_ne meter_v6_large meter_v6_large_s1"
+PMSPECS="nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"
+EVAL_NAMES="meval,mev1,mev2,mev3,mevl1,mevl2,mevl3,mevn1"   # (meval: stage 3's single job until 2026-12-02)
+PMEVAL_NAMES="mpmeval,mpmev1,mpmev2"
+# sys_jobs <name> <env> <dependency ("" = none)> <spec>...: the specs PER_JOB a job (<name>1, <name>2, ...),
+# each on ASAP and Gangqinpu, ",missing" added (a job run again scores only the inputs without a score);
+# the job fails if either fails. SYSJOBS = their ids, ":"-joined
+sys_jobs() {
+  local name=$1 env=$2 dep=$3 i k=0 s list
+  shift 3
+  local specs=("$@")
+  SYSJOBS=""
+  for ((i = 0; i < ${#specs[@]}; i += PER_JOB)); do
+    list=""
+    for s in "${specs[@]:i:PER_JOB}"; do
+      case $s in *:*) list="$list $s,missing" ;; *) list="$list $s:missing" ;; esac
+    done
+    k=$((k + 1))
+    submit "$name$k" "${G[@]}" -c 8 --mem=48G -t 8:00:00 ${dep:+"--dependency=$dep"} \
+      --wrap="$env; rc=0; $JOBS systems$list || rc=1; $GQSYS $JOBS systems$list || rc=1; exit \$rc"
+    SYSJOBS="${SYSJOBS:+$SYSJOBS:}$ID"
+    echo "whole pieces, ASAP and Gangqinpu:$list: job $ID"
+  done
+}
+# v6_evals <nl_v6's dependency> <nl_v6_large's> <nl_v6_noaria's>: each v6 labeller on each v6 meter model
+# and on the release's (meter_v4_gq); nl_v6_noaria on meter_v6_noaria; the release (nl_gq_mc + meter_v4_gq)
+# to compare. EVALS = the jobs' ids, ":"-joined
+v6_evals() {
+  local s=() m
+  for m in $V6_GRIDS; do s+=("nl_v6+$m:tidy,d95,bd"); done
+  sys_jobs mev "$ENV" "$1" "${s[@]}"
+  EVALS=$SYSJOBS
+  s=()
+  for m in $V6_GRIDS; do s+=("nl_v6_large+$m:tidy,d95,bd"); done
+  sys_jobs mevl "$ENV" "$2" "${s[@]}"
+  EVALS="$EVALS:$SYSJOBS"
+  sys_jobs mevn "$ENV" "$3" "nl_v6_noaria+meter_v6_noaria:tidy,d95,bd" "nl_gq_mc+meter_v4_gq:tidy,d95,bd"
+  EVALS="$EVALS:$SYSJOBS"
+}
 # the PM2S arm: pm2s_arm <the tracking job's dependency ("" = none)> <jobs the whole pieces also wait for
 # (":"-joined, "" = none)> <added to each afterany dependency: ",afterok:<the tests>", or "">; PMEVAL = its
 # whole-piece job
@@ -145,10 +204,10 @@ pm2s_arm() {
   submit mpmres "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID$gate" --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
   pmres=$ID
   echo "PM2S ($PM_RUN) on the v6 data, meter_v6_pmhs trained, tuned, evaluated (resumed if needed): job $pmres"
-  PMSPECS="nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"
-  submit mpmeval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$pmres${also:+:$also}$gate"     --wrap="$PMENV; $JOBS systems $PMSPECS; $GQSYS $JOBS systems $PMSPECS"
-  PMEVAL=$ID
-  echo "whole pieces with PM2S's beats, ASAP and Gangqinpu: job $PMEVAL"
+  # shellcheck disable=SC2086
+  sys_jobs mpmev "$PMENV" "afterany:$pmres${also:+:$also}$gate" $PMSPECS
+  PMEVAL=$SYSJOBS
+  echo "(those with PM2S's beats)"
 }
 
 if [ "$STAGE" = fetch ]; then
@@ -261,12 +320,51 @@ if [ "$STAGE" = extend ]; then
   exit 0
 fi
 
+# stage 3's whole pieces again, its models done: the labellers' beat decoding tuned first
+if [ "$STAGE" = evals ]; then
+  ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }
+  q=$(ids "mbd,mbdl,mbdn,mresume,mfinal,$EVAL_NAMES,$PMEVAL_NAMES")
+  [ -z "$q" ] || { echo "stage 3's whole pieces are queued already (job(s) $q): STAGE=evals ran, or stage 3 is still queued"; exit 1; }
+  done_run() { grep -qs '"phase": *"done"' "outputs/runs/$1/status.json"; }   # as pace/v2_jobs.sh
+  for r in nl_v6 nl_v6_large nl_v6_noaria $V6_RUNS; do
+    done_run "$r" || { echo "outputs/runs/$r is not done: stage 3 (STAGE=train, STAGE=extend) first"; exit 1; }
+  done
+  submit mbd "${G[@]}" -c 8 --mem=64G -t 8:00:00 --wrap="$ENV; PUBLISH=0 $JOBS beatdecode nl_v6"
+  bd=$ID
+  submit mbdl "${G[@]}" -c 8 --mem=64G -t 8:00:00 --wrap="$ENV; PUBLISH=0 $JOBS beatdecode nl_v6_large"
+  bdl=$ID
+  submit mbdn "${G[@]}" -c 8 --mem=64G -t 8:00:00 --wrap="$ENV; PUBLISH=0 $JOBS beatdecode nl_v6_noaria"
+  bdn=$ID
+  echo "nl_v6, nl_v6_large, nl_v6_noaria: beat decoding tuned on validation, evaluated with it: jobs $bd, $bdl, $bdn"
+  v6_evals "afterany:$bd" "afterany:$bdl" "afterany:$bdn"
+  ends=$EVALS
+  if pm2s_ready && done_run meter_v6_pmhs; then
+    # shellcheck disable=SC2086
+    sys_jobs mpmev "$PMENV" "afterany:$bd" $PMSPECS
+    ends="$ends:$SYSJOBS"
+    echo "(those with PM2S's beats)"
+  else
+    echo "note: the PM2S whole pieces left out (not all of $PM_FILES here, or meter_v6_pmhs not done)"
+  fi
+  submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$ends" --wrap="$FINAL"
+  echo "Beyer & Dai's metrics, paired comparisons: job $ID"
+  bte=$(squeue -h -u "$USER" -n bteval -t PENDING -o %i | head -1)
+  if [ -n "$bte" ]; then
+    add_dep "$bte" "$bd"
+    echo "bteval (job $bte, pace/v2_btft.sh) now also waits for $bd: its systems are nl_v6's, _bd"
+  else
+    echo "note: no bteval pending: pace/v2_btft.sh's whole pieces need nl_v6's beat decoding (job $bd) done first"
+  fi
+  echo "($n jobs) watch: squeue -u \$USER"
+  exit 0
+fi
+
 # stage 3's PM2S arm alone, joining the stage 3 already queued
 if [ "$STAGE" = pm2s ]; then
   for f in $PM_FILES; do [ -f "$f" ] || { echo "no $f: copy pm2s_hos and meter_v4_gq_pmhs here first"; exit 1; }; done
   ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }
-  tests=$(ids mtests); res=$(ids mresume); evl=$(ids meval); fin=$(squeue -h -u "$USER" -n mfinal -t PENDING -o %i | head -1)
-  for j in mpmtrack mpm mpmres mpmeval; do
+  tests=$(ids mtests); res=$(ids mresume); evl=$(ids "$EVAL_NAMES"); fin=$(squeue -h -u "$USER" -n mfinal -t PENDING -o %i | head -1)
+  for j in mpmtrack mpm mpmres "$PMEVAL_NAMES"; do
     [ -z "$(ids $j)" ] || { echo "$j is queued already: the PM2S arm was submitted"; exit 1; }
   done
   if [ -n "$tests" ]; then
@@ -317,19 +415,11 @@ d=$ID
 echo "nl_v6 / _noaria (job $a), nl_v6_large (job $b), meter_v6 / _s1 / _ne / _noaria (job $c), meter_v6_large / _s1 (job $d)"
 gate=",afterok:$tests"
 submit mresume "${G[@]}" -c 24 --mem=128G -t 8:00:00 "--dependency=afterany:$a:$b:$c:$d$gate" \
-  --wrap="$ENV; PUBLISH=0 $JOBS labellers nl_v6 nl_v6_noaria nl_v6_large; PUBLISH=0 $JOBS meters meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1"
+  --wrap="$ENV; PUBLISH=0 $JOBS labellers nl_v6 nl_v6_noaria nl_v6_large; PUBLISH=0 $JOBS meters $V6_RUNS; PUBLISH=0 $JOBS beatdecode nl_v6 nl_v6_noaria nl_v6_large; $JOBS trackers $V6_RUNS"
 res=$ID
-echo "any not finished: resumed: job $res"
-SPECS="nl_gq_mc+meter_v4_gq:tidy,d95,bd,missing"
-for nl in nl_v6 nl_v6_large; do
-  for m in meter_v4_gq meter_v6 meter_v6_s1 meter_v6_ne meter_v6_large meter_v6_large_s1; do SPECS="$SPECS $nl+$m:tidy,d95,bd"; done
-done
-SPECS="$SPECS nl_v6_noaria+meter_v6_noaria:tidy,d95,bd"   # the same without Aria-MIDI's works
-submit meval "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany:$res$gate" \
-  --wrap="$ENV; $JOBS trackers meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1; $JOBS systems $SPECS; $GQSYS $JOBS systems $SPECS"
-evl=$ID
-echo "whole pieces, ASAP and Gangqinpu: job $evl"
-ends=$evl
+echo "any not finished: resumed; the labellers' beat decoding tuned; the meter models on the recordings' beats: job $res"
+v6_evals "afterany:$res$gate" "afterany:$res$gate" "afterany:$res$gate"
+ends=$EVALS
 if pm2s_ready; then
   pm2s_arm "afterok:$tests" "$res" "$gate"
   ends="$ends:$PMEVAL"

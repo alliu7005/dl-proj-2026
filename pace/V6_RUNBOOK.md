@@ -159,6 +159,15 @@ the whole pieces (`meval`, `mpmeval`) made to wait for it,
 cd ~/scratch/dl-proj-2026 && git pull && STAGE=extend bash pace/v2_data.sh && squeue -u $USER
 ```
 
+**If the whole pieces skipped the v6 systems** (`--beat-decode: outputs/runs/nl_v6 has no beat_decode.json` in
+`slurm-meval-*.out`, 2026-12-02: no v6 labeller had its beat decoding tuned), with every model done and
+nothing of the whole pieces queued, tune the three labellers and score again (after `pace/v2_btft.sh`'s
+`STAGE=use` is queued, so its `bteval` waits for `nl_v6`'s tuning too):
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && STAGE=evals bash pace/v2_data.sh && squeue -u $USER
+```
+
  `meter_v6_pmhs` is the PM2S arm (the v6 meter for round 9's
 `pm2s_hos` beats, the tracker a fine-tuned Beat This! has to beat); it is left out, with a note, if
 `outputs/runs/pm2s_hos/best.pt` is not on this account. Copied in later (Michael's `pm2s_for_dat.tgz`, unpacked
