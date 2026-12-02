@@ -166,7 +166,7 @@ tests/test_eval_plan.py          src/eval/plan.py rules + evaluate_pieces.py --o
 tests/test_reevaluate.py         pace/reevaluate.sh (per run / per test set), pace/beats.sh, pace/tsearch.sh: what they submit
 tests/test_system_eval.py        system-level comparison: inputs, our pipeline on them, aggregation, job graph
 tests/test_notelabels.py         v2: labels, ties, rendering, grid features, GridNoise, dataset, labeller training / evaluation
-tests/test_meter.py              v2: meter targets, decoding (vs a plain Viterbi), oracle, note encoder, alignment ground truth, augmentation, time limit + resume, refined beat times, end to end, job graph
+tests/test_meter.py              v2: meter targets, decoding (vs a plain Viterbi), oracle, note encoder, alignment ground truth, augmentation, time limit + resume, --extend, refined beat times, end to end, job graph
 tests/test_gangqinpu.py          v2: Gangqinpu notes, beat filters, grids, release reading, build / train / evaluate, batch shares, pace/v2_gangqinpu.sh
 tests/test_gangqinpu_scores.py   v2: Gangqinpu's written scores (ties, graces, pickups, parts), windows and labels, extra-notes-only noise, build + train + evaluate, whole-piece inputs, pace/v2_gqlabel.sh
 tests/test_pm2s.py               PM2S: post-processing, the tracker on random weights, the weights' hash, beat_source, system names
@@ -175,7 +175,7 @@ tests/test_readable.py           the readability rules: jumps (and what is no ju
 tests/test_check_env.py          scripts/check_env.py: blocked / missing / failed, the Code Integrity log's paths
 tests/test_beat_levels.py        the tracker's levels: found, fitted, replayed by meter kind, old configs unchanged, compound weighting, the report, pace/v2_compound.sh
 tests/test_piece_tempo.py        the piece-tempo prior: its reference and term, a stretch at double speed fixed, its tuning, the jobs' task, pace/v2_tempo.sh
-tests/test_chain.py              the v6 stages queued behind each other (AFTER), pace/v2_data.sh's PM2S arm (STAGE=pm2s too), pace/v2_btft.sh STAGE=resume, meter_v6_pmhs's recipe
+tests/test_chain.py              the v6 stages queued behind each other (AFTER), pace/v2_data.sh's PM2S arm (STAGE=pm2s too) and STAGE=extend (pace/v2_jobs.sh extend), pace/v2_btft.sh STAGE=resume, the v6 meter recipes
 tests/test_synthetic.py          synthetic performances: rendering a written score, the build script, the PDMX unpacking, pace/v2_pilot.sh
 tests/test_articulation.py       the articulation augmentation, its flag and recipes, pace/v2_articulation.sh
 tests/test_simplicity.py         rhythm complexity, the penalty, plain lengths, the report's counts, pace/v2_simplicity.sh

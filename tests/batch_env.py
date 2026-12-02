@@ -31,7 +31,7 @@ BATCH_VARS = (
     # pace/v2_jobs.sh tsprior: the tracker noise the time-signature prior is tuned with
     "TSP_NOISE",
     # the tests' own stand-ins
-    "SUBMITS", "CALLS", "DONE", "QUEUED", "DEP_OF", "RUNNING",
+    "SUBMITS", "CALLS", "DONE", "QUEUED", "DEP_OF", "RUNNING", "REALPY",
 )
 
 

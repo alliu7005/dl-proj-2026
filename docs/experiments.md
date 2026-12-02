@@ -1886,6 +1886,20 @@ off halfway down its cosine (Beat This!'s scheduler keeps its 20-epoch length in
 annealed: a cost to keep in mind if the fine-tuned tracker comes out level with the released one. A run
 past 10 epochs (Lightning refuses to resume past `max_epochs`) is finished with its weights as they are.
 
+Early stopping ended most v6 meter models too soon (2026-12-01). With `--patience 8` (16k steps without a
+better validation score), four of the six stopped at 22-26k of 80k steps: `meter_v6` at 22k (best 0.744 at
+6k), `meter_v6_noaria`, `meter_v6_large` and `meter_v6_large_s1` at 26k (best 0.753, 0.750, 0.734 at 10k);
+`meter_v6_ne` at 64k (0.807 at 48k). Their validation logs move ±0.03 from one evaluation to the next, and
+those early bests are spikes; `meter_v6_s1`, the same recipe on another seed, ran all 80k steps and climbed
+from ~0.72 at 24k to 0.776 at 68k as its cosine learning rate came down (0.781 for `meter_v4_gq`, the
+release's, at 56k of 60k). Stopped at 22-26k, a model never gets the low-learning-rate half of its schedule,
+and two of the questions this round asks (larger models, Aria-MIDI's works) would compare runs cut short at
+a noise spike. Every v6 meter recipe is now `--patience 0` (all steps, `best.pt` by validation), and
+`train_meter.py --resume --extend` takes an early-stopped run on to its last step on its own schedule, as if
+it had never stopped (`STAGE=extend bash pace/v2_data.sh`: `mext`, `mextl`, `mpmext`; `meval` and
+`mpmeval` wait for them). The note encoder (`meter_v6_ne`), which overfit at 4k steps on the smaller data,
+is the best v6 meter model on validation.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A
