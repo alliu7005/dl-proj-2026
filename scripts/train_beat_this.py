@@ -108,6 +108,29 @@ def epochs_done(ckpt_path: Path) -> int:
         return int(ck.get("epoch", 0))
 
 
+def numpy_globals() -> list:
+    """The numpy types a checkpoint holding numpy scalars pickles (a scalar, its dtype and dtype class)."""
+    import numpy as np
+    return [np._core.multiarray.scalar, np.dtype] + [getattr(np.dtypes, n) for n in dir(np.dtypes) if n.endswith("DType")]
+
+
+def fit(trainer, model, dm, resume: Path):
+    """trainer.fit, resumed from last.ckpt when there is one. Lightning 2.6 loads a checkpoint weights-only
+    by default (torch's restricted unpickler), which refuses the numpy scalars a fine-tune's last.ckpt
+    holds (numpy._core.multiarray.scalar): every resume failed so (2026-12-02, the nine STAGE=resume
+    jobs of pace/v2_btft.sh). Our own checkpoint: loaded in full, or, with a Lightning without the
+    weights_only argument, with numpy's scalar types allowed."""
+    import inspect
+
+    import torch
+    if not resume.exists():
+        return trainer.fit(model, dm)
+    if "weights_only" in inspect.signature(trainer.fit).parameters:
+        return trainer.fit(model, dm, ckpt_path=str(resume), weights_only=False)
+    with torch.serialization.safe_globals(numpy_globals()):
+        return trainer.fit(model, dm, ckpt_path=str(resume))
+
+
 def save_weights(ckpt_path: Path, out: Path):
     """A Lightning checkpoint -> its weights and hyper-parameters only (beat_this.inference.load_model
     reads it; no optimiser state; the multi-task variant's time-signature head left out)."""
@@ -285,7 +308,7 @@ def main(argv=None):
                          max_time={"hours": args.max_hours} if args.max_hours else None,
                          enable_progress_bar=False, deterministic=False)
     t = time.perf_counter()
-    trainer.fit(model, dm, ckpt_path=str(resume) if resume.exists() else None)
+    fit(trainer, model, dm, resume)
     finished = trainer.current_epoch >= epochs
     trainer.save_checkpoint(str(resume))
     status.update(epochs_done=int(trainer.current_epoch), hours=round((time.perf_counter() - t) / 3600, 2))

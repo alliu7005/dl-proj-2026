@@ -470,6 +470,74 @@ def test_float32_batches():
     conv(batch_to_float32({"spect": torch.zeros(1, 1, 2, 2).half()})["spect"])   # no HalfTensor error
 
 
+def test_resume_numpy_checkpoint():
+    """A fine-tune resumes from a last.ckpt holding numpy scalars: Lightning 2.6's weights-only load
+    refused them (every STAGE=resume job, 2026-12-02); fit() loads our own checkpoint in full, or, with a
+    Lightning without the weights_only argument, with numpy's scalar types allowed."""
+    try:
+        import pytorch_lightning as pl
+    except ImportError:
+        print("  (skipped: no pytorch-lightning)")
+        return
+    import pickle as pk
+
+    import torch
+
+    from scripts.train_beat_this import fit, numpy_globals
+
+    class Tiny(pl.LightningModule):
+        def __init__(self, w=np.float64(0.5)):
+            super().__init__()
+            self.save_hyperparameters()
+            self.lin = torch.nn.Linear(2, 1)
+
+        def training_step(self, batch, i):
+            loss = self.lin(batch[0]).pow(2).mean()
+            self.log("score", np.float64(loss.item()))
+            return loss
+
+        def configure_optimizers(self):
+            return torch.optim.SGD(self.parameters(), lr=0.1)
+
+    def loader():
+        return torch.utils.data.DataLoader(torch.utils.data.TensorDataset(torch.randn(8, 2)), batch_size=4)
+
+    def trainer(tmp, epochs):
+        return pl.Trainer(max_epochs=epochs, accelerator="cpu", devices=1, logger=False, enable_progress_bar=False,
+                          enable_model_summary=False, enable_checkpointing=False, default_root_dir=str(tmp))
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        resume = tmp / "last.ckpt"
+        t = trainer(tmp, 1)
+        fit(t, Tiny(), loader(), resume)            # no last.ckpt: a fresh start
+        t.save_checkpoint(str(resume))
+        assert t.current_epoch == 1
+        refused = False
+        try:   # as the jobs did: Lightning's default load
+            trainer(tmp, 2).fit(Tiny(), loader(), ckpt_path=str(resume))
+        except pk.UnpicklingError:
+            refused = True
+        if not refused:
+            print("  (this Lightning loads it as it was: the failure is not reproduced here)")
+        t = trainer(tmp, 2)
+        fit(t, Tiny(), loader(), resume)
+        assert t.current_epoch == 2 and float(t.model.hparams.w) == 0.5
+
+        class Old:   # a Lightning whose fit has no weights_only argument
+            def __init__(self, inner):
+                self.inner = inner
+
+            def fit(self, model, dm, ckpt_path=None):
+                return self.inner.fit(model, dm, ckpt_path=ckpt_path, weights_only=True)
+        t = trainer(tmp, 3)
+        fit(Old(t), Tiny(), loader(), resume)
+        assert t.current_epoch == 3
+        with torch.serialization.safe_globals(numpy_globals()):
+            torch.load(resume, weights_only=True)   # the allowed types are all it needs
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_mmnpz_numpy():
     """Beat This!'s memory-mapped .npz reader works on this numpy (2.5 lost the private header helpers
     it calls from numpy.lib.format: src/bt_compat.py puts them back)."""

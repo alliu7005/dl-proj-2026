@@ -197,7 +197,7 @@ tests/test_pm2s_train.py         PM2S retrained: targets, augmentation, training
 tests/test_tracked.py            real tracker output: the recordings' download, tracking the data, the real / simulated mix, real beats at test
 tests/test_tempo.py              the grid's tempo: per-bar and printed marks, rit. / a tempo, the score MIDI played at them, a pickup
 tests/test_render.py             FluidSynth renders, the rendered tracker in the meter data (shards, resume, merge), trackers in order of preference
-tests/test_bt.py                 our Beat This!: folds, model sets, the export and its mix, the download, tracking by one or two sets, training / assembling, a run past the recipe's epochs finished
+tests/test_bt.py                 our Beat This!: folds, model sets, the export and its mix, the download, tracking by one or two sets, training / assembling, a run past the recipe's epochs finished, a resume from a checkpoint holding numpy scalars
 tests/test_bt_multitask.py       the multi-task Beat This!: frame targets, the head, its loss, stripping it, the .meter files, its dataset
 tests/test_data_v6.py            the v6 data: capped performer-diverse selection, links, the two-step re-transcription alignment, extra folders, sources, leaving Aria out
 tests/test_v2_system.py          v2 system: onset-scale F1, rescoring, the export (per-bar fallbacks, overflow, spelling, playback tempo, grace notes, rests), the synthesizer, V2Pipeline (staves, grace notes, deletion threshold, length tidying), the demo, pace/v2.sh, v2_round4.sh and v2_jobs.sh
