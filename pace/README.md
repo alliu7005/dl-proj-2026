@@ -1005,6 +1005,10 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   every work weighed as one performance in training (meter `--balance piece`, labeller `--piece-balance`).
 - **Models:** `nl_v6`, `nl_v6_large`, `nl_v6_noaria`; `meter_v6` (+ `_s1`), `meter_v6_large` (+ `_s1`), `meter_v6_ne`, `meter_v6_noaria`
   (note encoder). Not published (`PUBLISH=0`) until compared: whole pieces against `nl_gq_mc + meter_v4_gq`.
+  `pace/v2_jobs.sh` publishes no v6 model at all unless `PUBLISH=v6` (since 2026-12-02, when `pace/v2_btft.sh`'s
+  `btmeter` / `btmeter2` were queued without `PUBLISH=0`: `scripts/publish_model.py` would have made
+  `meter_v6_ft` the demo's default on its component scores alone); one is published by hand once the whole
+  pieces pick it.
 - **The PM2S arm** (stage 3, when `outputs/runs/pm2s_hos/best.pt` is here): PM2S (`pm2s_hos`) on the v6
   training data's notes (`mpmtrack`), `meter_v6_pmhs` trained for its beats (`mpm`, `mpmres`: round 9's
   `meter_v4_gq_pmhs` recipe, 80k steps), whole pieces on PM2S's beats (`mpmev1`-`2`). It needs

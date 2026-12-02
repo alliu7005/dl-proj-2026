@@ -244,6 +244,8 @@ def test_btft_after():
     r, _ = run("pace/v2_btft.sh", BTFT_FILES, {"STAGE": "use", "AFTER": "afterany:1:2:3"})
     assert r.returncode == 0 and "AFTER has no afterok" in r.stdout
     assert dep(jobs["bttrack0"][1]) == f"afterok:{jobs['btprep'][0]}"
+    for j in ("btmeter", "btmeter2"):   # trained, never published: the whole-piece comparison decides that
+        assert "PUBLISH=0 bash pace/v2_jobs.sh meters meter_v6_ft meter_v6_ftm" in jobs[j][1], j
     for j in ("btmeter", "btmeter2", "bteval", "btfinal"):   # cancelled if btprep fails
         d = dep(jobs[j][1])
         assert d.startswith("afterany:") and d.endswith(f",afterok:{jobs['btprep'][0]}"), (j, d)
@@ -411,10 +413,11 @@ def test_data_evals():
     assert r.returncode == 1 and "outputs/runs/nl_v6 is not done" in r.stdout and not jobs
 
 
-def run_jobs(task: list, runs: dict, eval_newer: tuple = (), newer: dict | None = None) -> tuple[subprocess.CompletedProcess, list]:
+def run_jobs(task: list, runs: dict, eval_newer: tuple = (), newer: dict | None = None,
+             publish: str = "0", eval_older: tuple = ()) -> tuple[subprocess.CompletedProcess, list]:
     """pace/v2_jobs.sh <task...> in a scratch repo whose outputs/runs/<name>/status.json are ``runs``
     (each with a best.pt; an eval_meter.json newer than it for those in ``eval_newer``, and the file
-    ``newer[name]``), python stood in for (its -c calls run for real, the rest logged): (the run, the
+    ``newer[name]``; one older than it for those in ``eval_older``: evaluated again), python stood in for (its -c calls run for real, the rest logged): (the run, the
     python calls)."""
     from tests.batch_env import batch_env
     with tempfile.TemporaryDirectory() as t:
@@ -432,13 +435,16 @@ def run_jobs(task: list, runs: dict, eval_newer: tuple = (), newer: dict | None 
                 (d / "eval_meter.json").write_text("{}")
             if newer and name in newer:
                 (d / newer[name]).write_text("{}")
+            if name in eval_older:
+                (d / "eval_meter.json").write_text("{}")
+                os.utime(d / "eval_meter.json", (old - 100, old - 100))
         (tmp / "bin").mkdir()
         (tmp / "bin" / "python").write_text('#!/bin/bash\n[ "$1" = -c ] && exec "$REALPY" "$@"\n'
                                             'echo "python $*" >> "$CALLS"\nexit 0\n')
         (tmp / "bin" / "python").chmod(0o755)
         r = subprocess.run([shutil.which("bash"), "-c", 'export PATH="$PWD/bin:$PATH"; bash pace/v2_jobs.sh "$@"', "x"] + task,
                            cwd=tmp, capture_output=True, text=True,
-                           env=batch_env(CALLS=str(tmp / "calls.txt"), REALPY=Path(sys.executable).as_posix(), PUBLISH="0"))
+                           env=batch_env(CALLS=str(tmp / "calls.txt"), REALPY=Path(sys.executable).as_posix(), PUBLISH=publish))
         calls = (tmp / "calls.txt").read_text().splitlines() if (tmp / "calls.txt").exists() else []
         return r, calls
 
@@ -485,6 +491,26 @@ def test_jobs_beatdecode():
     # tuned after its best.pt: nothing to do
     r, calls = run_jobs(["beatdecode", "nl_v6"], {"nl_v6": done}, newer={"nl_v6": "beat_decode.json"})
     assert r.returncode == 0 and "nl_v6: beat decoding tuned already" in r.stdout and not calls, r.stdout + str(calls)
+
+
+def test_jobs_no_v6_publish():
+    """A finished, evaluated run is published (publish_model.py: archived, made the demo's default if not
+    worse), but never a v6 one unless PUBLISH=v6: those wait for the whole-piece comparison (2026-12-02:
+    the queued btmeter / btmeter2 ran without PUBLISH=0, and read pace/v2_jobs.sh when they start)."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    done = '{"phase": "done", "step": 80000, "total_steps": 80000}'
+    runs = {"meter_v4_gq": done, "meter_v6_ft": done, "meter_v6_ftm": done}
+    for publish, want in (("1", ["meter_v4_gq"]), ("v6", ["meter_v4_gq", "meter_v6_ft", "meter_v6_ftm"]), ("0", [])):
+        r, calls = run_jobs(["meters", "meter_v4_gq", "meter_v6_ft", "meter_v6_ftm"], runs, publish=publish,
+                            eval_older=tuple(runs))   # evaluated before best.pt was: evaluated again
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert len([c for c in calls if "eval_meter.py" in c]) == 3, calls   # each evaluated
+        pub = [c.split("outputs/runs/")[1] for c in calls if "publish_model.py" in c]
+        assert pub == want, (publish, pub)
+        if publish == "1":
+            assert "meter_v6_ft: not published (a v6 model" in r.stdout, r.stdout
 
 
 def test_meter_recipe():

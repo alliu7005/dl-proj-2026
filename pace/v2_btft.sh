@@ -292,8 +292,8 @@ for ((k = 0; k < SHARDS; k++)); do
   echo "shard $k: rendered once, tracked by both sets (each piece by its fold's models): job $ID"
 done
 submit btmeter "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany$shards$gate" \
-  --wrap="$ENV; $RTRACK --merge $SHARDS && $JOBS meters meter_v6_ft meter_v6_ftm"
-submit btmeter2 "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID$gate" --wrap="$ENV; $JOBS meters meter_v6_ft meter_v6_ftm"
+  --wrap="$ENV; $RTRACK --merge $SHARDS && PUBLISH=0 $JOBS meters meter_v6_ft meter_v6_ftm"
+submit btmeter2 "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID$gate" --wrap="$ENV; PUBLISH=0 $JOBS meters meter_v6_ft meter_v6_ftm"
 meter=$ID
 echo "joined; meter_v6_ft and meter_v6_ftm trained, tuned, evaluated (resumed if needed): job $meter"
 GQOUT=outputs/system_eval_gangqinpu
