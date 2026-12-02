@@ -222,6 +222,15 @@ to wait for these):
 cd ~/scratch/dl-proj-2026 && git pull && STAGE=resume bash pace/v2_btft.sh && squeue -u $USER
 ```
 
+**If those resume jobs failed** and `btprep` with them (2026-12-02: every resume ended in `UnpicklingError:
+Weights only load failed`, Lightning 2.6 loading `last.ckpt` weights-only; `scripts/train_beat_this.py`
+loads it in full since), resubmit them, and step 5 behind them (with no `btprep` pending, `STAGE=resume`
+queues none):
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && STAGE=resume bash pace/v2_btft.sh && AFTER=afterany:$(squeue -h -u $USER -n ftrfull,ftr0,ftr1,ftr2,ftr3,ftmrfull,ftmr0,ftmr1,ftmr2,ftmr3 -o %i | paste -sd: -) STAGE=use bash pace/v2_btft.sh && squeue -u $USER
+```
+
 ---
 
 ## Step 5: beats, meter models, whole pieces (8 jobs, ~2 days; after step 4 and 3a's `nl_v6`)
