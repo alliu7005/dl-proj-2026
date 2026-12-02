@@ -563,6 +563,49 @@ def test_window_frame():
     assert grid_for(segs, 26.0)["name"] == "b" and grid_for([g], 99.0) is g   # the nearest; no span = everywhere
 
 
+def test_extend_early_stopped():
+    """--resume --extend: a run early stopping ended before --steps goes on to it (as if it had never
+    stopped: its step count and best kept, extended_from recorded), best.pt kept unless beaten; it needs
+    --patience 0 and a last.pt; a run that ran all its steps is left as it is."""
+    if not (D / "meter" / "train.pkl").exists():
+        print("  (skipped: data/processed/meter missing)")
+        return
+    import torch
+    from scripts.train_meter import main as train_meter
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        tiny = ["--eval-every", "2", "--batch", "2", "--chunk", "64", "--d-model", "32", "--layers", "1",
+                "--device", "cpu", "--normal-priority", "--runs-dir", str(tmp), "--warmup", "1", "--workers", "0",
+                "--val-periscope", "4"]
+        train_meter(["--name", "e", "--steps", "6"] + tiny)
+        # as if early stopping had ended it at step 6 of 12
+        ck = torch.load(tmp / "e" / "last.pt", weights_only=False)
+        best, best_step = ck["best"], ck["best_step"]
+        assert ck["done"] and ck["step"] == 6 and ck.get("extended_from") is None
+        for bad in (["--resume", "--extend", "--patience", "8"], ["--extend", "--patience", "0"]):
+            try:
+                train_meter(["--name", "e" if "--resume" in bad else "nope", "--steps", "12"] + bad + tiny)
+            except SystemExit as e:
+                assert e.code != 0 and ("--patience 0" in str(e.code) or "last.pt" in str(e.code)), e.code
+            else:
+                raise AssertionError(f"{bad}: not refused")
+        train_meter(["--name", "e", "--steps", "12", "--resume", "--extend", "--patience", "0"] + tiny)
+        st = json.loads((tmp / "e" / "status.json").read_text())
+        assert st["phase"] == "done" and st["step"] == 12 and st["total_steps"] == 12 and st["extended_from"] == 6, st
+        assert st["best"] >= best and (st["best"] > best or st["best_step"] == best_step), (st, best, best_step)
+        import csv
+        steps = [int(float(row["step"])) for row in csv.DictReader(open(tmp / "e" / "log.csv"))]
+        assert steps == [2, 4, 6, 8, 10, 12], steps   # one log, on from where it stopped
+        ck = torch.load(tmp / "e" / "last.pt", weights_only=False)
+        assert ck["extended_from"] == 6 and ck["done"]
+        # all its steps run: nothing to do (no training, status as it was)
+        before = (tmp / "e" / "status.json").read_text()
+        train_meter(["--name", "e", "--steps", "12", "--resume", "--extend", "--patience", "0"] + tiny)
+        assert (tmp / "e" / "status.json").read_text() == before
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_scripts_end_to_end():
     """Build the alignment ground truth of two ASAP test performances and check it against their
     annotations; train a tiny meter model, tune its decoder and evaluate it (grids with keys and

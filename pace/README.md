@@ -985,6 +985,7 @@ bash pace/v2_data.sh                  # stage 1, fetch (7 jobs)
 STAGE=build bash pace/v2_data.sh      # stage 2, re-transcription and the rebuild (4 jobs)
 STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces (12 jobs with the PM2S arm)
 STAGE=pm2s bash pace/v2_data.sh       # the PM2S arm alone (4 jobs), if stage 3 went in without it
+STAGE=extend bash pace/v2_data.sh     # the meter models early stopping ended too soon: on to their last step (2-3 jobs)
 COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
 ```
 
@@ -1010,6 +1011,14 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   (trained on Michael's account: copied in). If stage 3 went in without them, `STAGE=pm2s` adds only the arm,
   behind the stage 3 jobs still queued (`mtests`, `mresume`, found by name), and makes a pending `mfinal`
   wait for it too (`scontrol update`; with none pending it submits one).
+- **All 80k steps for every v6 meter model** (`--patience 0`; `--patience 8` until 2026-12-01, when it ended
+  four of the six at 22-26k, their best a validation spike at 6-10k, while `meter_v6_s1` ran on and climbed
+  from ~0.72 to 0.776 at 68k as the learning rate came down). `STAGE=extend` takes the early-stopped ones on
+  to their last step (`pace/v2_jobs.sh extend`: `train_meter.py --resume --extend`, on their own
+  learning-rate schedule, as if they had never stopped; a run that ran all its steps is left alone):
+  `mext` (`meter_v6`, `_s1`, `_ne`, `_noaria`) and `mextl` (`_large`, `_large_s1`) after a queued
+  `mresume`, `mpmext` (`meter_v6_pmhs`, then its PM2S evaluation) after `mpmres` when `mpm` started with
+  the old recipe; a pending `meval` is made to wait for `mext` / `mextl`, a pending `mpmeval` for `mpmext`.
 - The current `data/processed` is kept as `data/processed_pre_v6`.
 
 To bring the results back:
@@ -1057,14 +1066,14 @@ python scripts/fetch_beat_this_data.py --exclude asap
 | `ftfull`, `ft01`, `ft23`, `ftres` (stage 2) | `bt_ft_full`, `bt_ft_fold0`-`3`; any not finished resumed | stage 1 |
 | `ftmfull`, `ftm01`, `ftm23`, `ftmres` | the same for the multi-task `bt_ftm_*` | stage 1 |
 | `ftrfull`, `ftr0`-`3`, `ftmr...` (`STAGE=resume`) | each unfinished fine-tune resumed, up to 3.5 h; the pending `ftres` / `ftmres` cancelled, a pending `btprep` made to wait for these and `mresume` | the job training that run |
-
-The fine-tuning recipe is 10 epochs (`scripts/train_beat_this.py` `FT_RECIPE`; 20 until 2026-12-01: `bt_ft_full`
-gained 0.008 beat / downbeat F from epoch 4 to 9 while its validation loss rose, at 0.75 h an epoch). A run
-already at or past the recipe's epochs is finished with its weights as they are.
 | `btprep` (stage 3) | both model sets (`outputs/beat_this/bt_ft*/models.json`); Gangqinpu's recordings tracked by both, the evaluation's by both full models (tags `ft`, `ftm`); renders against recordings for the released tracker and both new ones (`outputs/render_check_*/render_check.md`: read them before trusting `meter_v6_ft*`, whose rendered training beats should be no cleaner than real ones) | stage 2 |
 | `bttrack0`-`2` | every training performance rendered once and tracked by both sets, each piece by its fold's models | `btprep` |
 | `btmeter`, `btmeter2` | `meter_v6_ft`, `meter_v6_ftm` (the v6 recipe, each on its tracker's beats only) | the shards |
 | `bteval`, `btfinal` | whole pieces (ASAP real, Gangqinpu): `nl_v6 + meter_v6_ft` on `bt_ft`'s beats (`_btft`), `nl_v6 + meter_v6_ftm` on `bt_ftm`'s (`_btftm`); the release `nl_gq_mc + meter_v4_gq` on each one's beats (the tracker alone); Beyer & Dai's metrics | `btmeter2` |
+
+The fine-tuning recipe is 10 epochs (`scripts/train_beat_this.py` `FT_RECIPE`; 20 until 2026-12-01: `bt_ft_full`
+gained 0.008 beat / downbeat F from epoch 4 to 9 while its validation loss rose, at 0.75 h an epoch). A run
+already at or past the recipe's epochs is finished with its weights as they are.
 
 To bring the results back:
 

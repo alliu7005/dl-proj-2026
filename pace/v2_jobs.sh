@@ -11,6 +11,10 @@
 #                          --max-hours, resuming from last.pt; then tune + evaluate every finished
 #                          one not evaluated yet (meter_eval_flags: --tune, or the run's own).
 #                          Fails unless all are trained and evaluated.
+#   extend <run>...        meter models early stopping ended before their last step: on to it
+#                          (train_meter.py --resume --extend; their recipe must have --patience 0),
+#                          side by side, then evaluated again where best.pt moved. A run that ran all
+#                          its steps is left alone. Fails unless all are trained and evaluated.
 #   labellers <run>...     train these labellers side by side (resuming), then evaluate each on
 #                          the true grid. Fails unless all are trained.
 #   grids                  the earlier meter models' grids decoded again (GRIDS_REEVAL: the decoder
@@ -169,20 +173,23 @@ meter_flags() {
     # v6: the larger classical data (pace/v2_data.sh: PERiScoPe up to 30 per work, ATEPP and GiantMIDI-Piano
     # re-transcribed with Transkun), each piece weighed alike (--balance piece, the default); half of every
     # batch Gangqinpu. Two seeds each, the meter model's seed spread being ~0.9 points on whole pieces.
-    meter_v6) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
-    meter_v6_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --seed 1" ;;
-    meter_v6_large) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --d-model 384 --layers 8" ;;
-    meter_v6_large_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --d-model 384 --layers 8 --seed 1" ;;
+    # --patience 0: all 80k steps, best.pt by validation (2026-12-01: with --patience 8 four of six stopped at
+    # 22-26k, their best a noise spike at 6-10k; meter_v6_s1 ran on and climbed from ~0.72 to 0.776 at 68k,
+    # as the learning rate came down; the extend task takes those on)
+    meter_v6) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    meter_v6_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --seed 1" ;;
+    meter_v6_large) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --d-model 384 --layers 8" ;;
+    meter_v6_large_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --d-model 384 --layers 8 --seed 1" ;;
     # v6 data with our Beat This! (pace/v2_btft.sh): every performance's beats from the fine-tuned model that never
     # heard its piece (its recording's where there is one, else its render's; never simulated): ft the plain
     # fine-tuning, ftm the multi-task one (a time-signature head as well)
-    meter_v6_ft) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this_ft,beat_this_render_ft --tracked-share 1 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
-    meter_v6_ftm) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this_ftm,beat_this_render_ftm --tracked-share 1 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    meter_v6_ft) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this_ft,beat_this_render_ft --tracked-share 1 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
+    meter_v6_ftm) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this_ftm,beat_this_render_ftm --tracked-share 1 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
     # v6 data for PM2S's beats (the stably retrained pm2s_hos, run with PM2S_WEIGHTS / PM2S_TAG=hos): round 9's
     # meter_v4_gq_pmhs recipe on the v6 data, 80k steps as the other v6 meters
-    meter_v6_pmhs) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
-    meter_v6_noaria) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --exclude-sources aria_real" ;;
-    meter_v6_ne) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 8 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --note-encoder" ;;
+    meter_v6_pmhs) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
+    meter_v6_noaria) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --exclude-sources aria_real" ;;
+    meter_v6_ne) echo "--gangqinpu --gangqinpu-share 0.5 --steps 80000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json --note-encoder" ;;
     # compound meters (6/8: the user's "unlasting"; pace/v2_compound.sh): meter_v4_gq's recipe with
     #   meter_v5_lv     the simulated tracker's level per stretch fitted and replayed (several switches
     #                   a piece, the 2/3 level, by meter kind: configs/beat_noise*_levels.json)
@@ -320,6 +327,32 @@ case "$task" in
         python scripts/eval_meter.py --run "$m" $(meter_eval_flags "$m") && publish "$m" || ok=1
       fi
       [ -f "outputs/runs/$m/eval_meter.json" ] || ok=1
+    done
+    exit $ok ;;
+  extend)
+    pids=()
+    ok=0
+    for m in "$@"; do
+      f=$(meter_flags "$m") || exit 1
+      if ! done_run "$m"; then echo "$m: not trained to its end (the meters task trains / resumes it)"; ok=1; continue; fi
+      left=$(python -c 'import json, sys; s = json.load(open(sys.argv[1])); print(max(0, s["total_steps"] - s["step"]))' \
+             "outputs/runs/$m/status.json") || { ok=1; continue; }
+      if [ "$left" = 0 ]; then echo "$m: ran all its steps already"; continue; fi
+      case " $f " in *" --patience 0 "*) ;; *) echo "$m: its recipe still stops early (--patience 0 first)"; ok=1; continue ;; esac
+      echo "$m: early stopping ended it $left steps short: on to its last step, log slurm-met_$m-$JOB.log"
+      # shellcheck disable=SC2086
+      python scripts/train_meter.py --name "$m" $f --workers 6 --normal-priority --max-hours "$MAX_HOURS" \
+        --resume --extend > "slurm-met_$m-$JOB.log" 2>&1 &
+      pids+=("$!")
+    done
+    for p in ${pids[@]+"${pids[@]}"}; do wait "$p"; done
+    for m in "$@"; do
+      [ -f "outputs/runs/$m/status.json" ] || continue
+      if ! done_run "$m"; then echo "$m: not done yet (pace/v2_jobs.sh meters $m resumes it)"; ok=1; continue; fi
+      if [ ! "outputs/runs/$m/eval_meter.json" -nt "outputs/runs/$m/best.pt" ]; then
+        # shellcheck disable=SC2046
+        python scripts/eval_meter.py --run "$m" $(meter_eval_flags "$m") && publish "$m" || ok=1
+      fi
     done
     exit $ok ;;
   labellers)

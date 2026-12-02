@@ -58,7 +58,10 @@ ground truth (src/meter.py grid_scores: beat F, downbeat F, time-signature accur
 raw tracker's beat / downbeat F on the same beats. best.pt keeps the best mean over the sources of
 (downbeat F + time-signature accuracy) / 2: the bar lines and meters the note labeller is given.
 Early stopping, resume and atomic checkpoints as in the other training scripts; --max-hours stops
-cleanly (last.pt) before a job's time limit, and --resume goes on from there.
+cleanly (last.pt) before a job's time limit, and --resume goes on from there. --resume --extend
+--patience 0: a run early stopping ended before --steps goes on to it, on its own learning-rate
+schedule (the cosine over --steps: as if it had never stopped); best.pt moves only on a better
+selection score, and status.json keeps the step it went on from (extended_from).
 
 The piece's note-value level (src/meter.py choose_level): --tempo-head adds a head estimating the
 piece's written tempo (log quarters per minute, Gaussian) from the mean of its beats' states; the
@@ -353,6 +356,8 @@ def main(argv=None):
     ap.add_argument("--select", choices=("meter", "tempo", "both"), default="meter",
                     help="what best.pt keeps: the grid score, the level the tempo head picks, or their mean")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--extend", action="store_true",
+                    help="with --resume and --patience 0: a run early stopping ended before --steps goes on to it")
     ap.add_argument("--max-hours", type=float, default=0.0,
                     help="stop cleanly (last.pt saved, not done) after this long; --resume continues (0 = off)")
     ap.add_argument("--seed", type=int, default=0)
@@ -481,6 +486,18 @@ def main(argv=None):
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
         step, best, best_step, done = ck["step"], ck["best"], ck["best_step"], ck.get("done", False)
+    extended_from = ck.get("extended_from") if ck is not None else None
+    if args.extend:
+        if ck is None:
+            raise SystemExit(f"--extend: {run} has no last.pt to go on from (it goes with --resume)")
+        if args.patience:
+            raise SystemExit("--extend needs --patience 0: early stopping would end the run again at its next evaluation")
+        if done and step < args.steps:
+            print(f"early stopping ended this run at step {step} (best {best:.3f} at {best_step}): on to step "
+                  f"{args.steps}", flush=True)
+            done, extended_from = False, step
+        elif done:
+            print(f"{run}: ran all {step} steps already, nothing to extend", flush=True)
     n_params = sum(p.numel() for p in model.parameters())
     n_train = sum(p.numel() for p in trainable)
     counts = {k: len(v) for k, v in sources.items()}
@@ -502,11 +519,13 @@ def main(argv=None):
     def save(path):
         tmp = path.with_name(path.name + ".tmp")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "step": step, "best": best,
-                    "best_step": best_step, "done": done, "arch": "meter", "config": cfg}, tmp)
+                    "best_step": best_step, "done": done, "arch": "meter", "config": cfg,
+                    "extended_from": extended_from}, tmp)
         os.replace(tmp, path)
         st = run / "status.json.tmp"
         st.write_text(json.dumps({"phase": "done" if done else "train", "step": step, "total_steps": args.steps,
-                                  "best": best, "best_step": best_step}))
+                                  "best": best, "best_step": best_step,
+                                  **({"extended_from": extended_from} if extended_from is not None else {})}))
         os.replace(st, run / "status.json")
 
     shares = {"gangqinpu": args.gangqinpu_share} if args.gangqinpu and args.gangqinpu_share > 0 else {}

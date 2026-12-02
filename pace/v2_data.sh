@@ -6,6 +6,8 @@
 #   STAGE=train bash pace/v2_data.sh      # stage 3, after stage 2: the v6 models and whole pieces (12 jobs)
 #   STAGE=pm2s bash pace/v2_data.sh       # stage 3's PM2S arm alone (4 jobs), when stage 3 was submitted
 #                                         # without it (pm2s_hos not here then): it joins the queued stage 3
+#   STAGE=extend bash pace/v2_data.sh     # stage 3's meter models early stopping ended too soon: on to
+#                                         # their last step (2-3 jobs), the whole pieces waiting for them
 # AFTER=<Slurm dependency> (e.g. AFTER=afterok:123): every job of the stage that waits for nothing waits for
 # that instead, so a stage can be queued behind the one before it (stage 3 behind stage 2's dtrack); the
 # stage's checks that the earlier stage finished are then left to the jobs.
@@ -70,6 +72,16 @@
 # STAGE=pm2s submits only the arm, behind stage 3's jobs still queued (mtests, mresume; by name), and
 # makes a pending mfinal wait for it too (scontrol update), so paired.md holds both; with no mfinal
 # pending it submits one. With nothing of stage 3 queued it needs the data built and nl_v6 done.
+#
+# STAGE=extend (2026-12-01: --patience 8 ended four of the six v6 meter models at 22-26k of 80k steps,
+# their best a validation spike at 6-10k, while meter_v6_s1 ran on and climbed from ~0.72 to 0.776 at 68k
+# as the learning rate came down; every v6 meter recipe is --patience 0 now):
+#   mext     meter_v6, _s1, _ne, _noaria: each early-stopped one on to step 80k   mresume, if queued (any)
+#            (pace/v2_jobs.sh extend; a run that ran all its steps is left alone), evaluated again
+#   mextl    meter_v6_large, _large_s1: the same                                  mresume, if queued (any)
+#   mpmext   meter_v6_pmhs the same, then its PM2S evaluation again; only when    mpmres, if queued (any)
+#            mpm is running or over (one still pending trains with --patience 0)
+# and a pending meval made to wait for mext and mextl too, a pending mpmeval for mpmext (scontrol update).
 set -euo pipefail
 GPUS=${GPUS:-cuda13}
 G=(--gres=gpu:1 "--constraint=$GPUS")
@@ -83,7 +95,7 @@ COOKIES=${COOKIES:-}
 AFTER=${AFTER:-}
 PM_RUN=${PM_RUN:-pm2s_hos}
 PM_TAG=${PM_TAG:-hos}
-case "$STAGE" in fetch|build|train|pm2s) ;; *) echo "STAGE must be fetch, build, train or pm2s, not $STAGE"; exit 1 ;; esac
+case "$STAGE" in fetch|build|train|pm2s|extend) ;; *) echo "STAGE must be fetch, build, train, pm2s or extend, not $STAGE"; exit 1 ;; esac
 for f in "$PC/metadata.parquet" "$PC/periscope/selection.parquet" data/processed/vocab.json \
          data/processed/meter/train_gangqinpu.pkl data/raw/gangqinpu; do
   [ -e "$f" ] || { echo "no $f: run the earlier rounds first"; exit 1; }
@@ -113,13 +125,21 @@ SCORE="python scripts/beyer_dai.py score --repo $BD/MIDI2ScoreTransformer --jobs
 FINAL="source pace/common.sh; python3 scripts/compare_runs.py --quiet; $BDENV; $SCORE; $SCORE --manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real; python3 scripts/compare_systems.py; python3 scripts/compare_systems.py --results $GQOUT/results.json --out $GQOUT/paired.md --ablation ''"
 PM_FILES="outputs/runs/$PM_RUN/best.pt configs/beat_noise_pm2s_hos.json outputs/runs/meter_v4_gq_pmhs/best.pt"
 pm2s_ready() { local f; for f in $PM_FILES; do [ -f "$f" ] || return 1; done; }
+# every job that runs PM2S gets the stably retrained weights and their tag (as pace/v2_round15.sh)
+PMENV="$ENV; export PM2S_WEIGHTS=\"\$SLURM_SUBMIT_DIR/outputs/runs/$PM_RUN/best.pt\" PM2S_TAG=$PM_TAG"
+# add_dep <a pending job's id> <ids, ":"-joined>: it waits for those to end too (its dependencies still
+# waiting kept: "afterany:<id>(unfulfilled),..."; the ones met are dropped)
+add_dep() {
+  local old
+  old=$(scontrol show job "$1" | grep -o 'Dependency=[^ ]*' | cut -d= -f2 | tr ',' '\n' \
+        | grep 'unfulfilled' | sed 's/(unfulfilled)//' | paste -sd, - || true)
+  scontrol update JobId="$1" Dependency="${old:+$old,}afterany:$2"
+}
 # the PM2S arm: pm2s_arm <the tracking job's dependency ("" = none)> <jobs the whole pieces also wait for
 # (":"-joined, "" = none)> <added to each afterany dependency: ",afterok:<the tests>", or "">; PMEVAL = its
 # whole-piece job
 pm2s_arm() {
   local first=$1 also=$2 gate=$3 pmres
-  # every job that runs PM2S gets the stably retrained weights and their tag (as pace/v2_round15.sh)
-  PMENV="$ENV; export PM2S_WEIGHTS=\"\$SLURM_SUBMIT_DIR/outputs/runs/$PM_RUN/best.pt\" PM2S_TAG=$PM_TAG"
   submit mpmtrack "${G[@]}" -c 8 --mem=64G -t 8:00:00 ${first:+"--dependency=$first"} --wrap="$PMENV; python scripts/track_meter_data.py --trackers pm2s"
   submit mpm "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterok:$ID"     --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
   submit mpmres "${G[@]}" -c 16 --mem=128G -t 8:00:00 "--dependency=afterany:$ID$gate" --wrap="$PMENV; PUBLISH=0 $JOBS meters meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
@@ -195,6 +215,52 @@ du -sh data/processed $OLD"
   exit 0
 fi
 
+# stage 3's early-stopped meter models on to their last step, joining the stage 3 queued
+if [ "$STAGE" = extend ]; then
+  ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }
+  pend() { squeue -h -u "$USER" -n "$1" -t PENDING -o %i | head -1; }
+  for j in mext mextl mpmext; do
+    [ -z "$(ids $j)" ] || { echo "$j is queued already: STAGE=extend ran"; exit 1; }
+  done
+  # after mresume (it evaluates the runs it finds done: never at the same time as their training)
+  res=$(ids mresume)
+  after=${res:+--dependency=afterany:$res}
+  submit mext "${G[@]}" -c 24 --mem=128G -t 8:00:00 ${after:+"$after"} \
+    --wrap="$ENV; PUBLISH=0 $JOBS extend meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria"
+  ext=$ID
+  echo "meter_v6, _s1, _ne, _noaria: each early-stopped one on to its last step${res:+ (after mresume, job $res)}: job $ID"
+  submit mextl "${G[@]}" -c 16 --mem=128G -t 8:00:00 ${after:+"$after"} \
+    --wrap="$ENV; PUBLISH=0 $JOBS extend meter_v6_large meter_v6_large_s1"
+  ext="$ext:$ID"
+  echo "meter_v6_large, _large_s1 the same: job $ID"
+  pm=""
+  if [ -n "$(pend mpm)" ]; then
+    echo "mpm is pending: meter_v6_pmhs trains with --patience 0 from the start"
+  elif [ -n "$(ids mpm)$(ids mpmres)" ] || [ -f outputs/runs/meter_v6_pmhs/status.json ]; then
+    r=$(ids mpmres)
+    submit mpmext "${G[@]}" -c 16 --mem=128G -t 8:00:00 ${r:+"--dependency=afterany:$r"} \
+      --wrap="$PMENV; PUBLISH=0 $JOBS extend meter_v6_pmhs && $JOBS trackers meter_v6_pmhs"
+    pm=$ID
+    echo "meter_v6_pmhs the same (mpm started with --patience 8), then its PM2S evaluation${r:+ (after mpmres, job $r)}: job $ID"
+  fi
+  evl=$(pend meval)
+  if [ -n "$evl" ]; then
+    add_dep "$evl" "$ext"
+    echo "meval (job $evl) now also waits for $ext"
+  else
+    echo "note: no meval pending: once these are done, its whole pieces again (the meval line in pace/v2_data.sh)"
+  fi
+  pmevl=$(pend mpmeval)
+  if [ -n "$pm" ] && [ -n "$pmevl" ]; then
+    add_dep "$pmevl" "$pm"
+    echo "mpmeval (job $pmevl) now also waits for $pm"
+  elif [ -n "$pm" ]; then
+    echo "note: no mpmeval pending: once $pm is done, its whole pieces again (pm2s_arm's mpmeval in pace/v2_data.sh)"
+  fi
+  echo "($n jobs) watch: squeue -u \$USER"
+  exit 0
+fi
+
 # stage 3's PM2S arm alone, joining the stage 3 already queued
 if [ "$STAGE" = pm2s ]; then
   for f in $PM_FILES; do [ -f "$f" ] || { echo "no $f: copy pm2s_hos and meter_v4_gq_pmhs here first"; exit 1; }; done
@@ -219,10 +285,7 @@ if [ "$STAGE" = pm2s ]; then
   fi
   pm2s_arm "$first" "$res" "$gate"
   if [ -n "$fin" ]; then
-    # its dependencies still waiting ("afterany:<id>(unfulfilled),..."), + the PM2S whole pieces
-    old=$(scontrol show job "$fin" | grep -o 'Dependency=[^ ]*' | cut -d= -f2 | tr ',' '\n' \
-          | grep 'unfulfilled' | sed 's/(unfulfilled)//' | paste -sd, - || true)
-    scontrol update JobId="$fin" Dependency="${old:+$old,}afterany:$PMEVAL"
+    add_dep "$fin" "$PMEVAL"
     echo "mfinal (job $fin) now also waits for $PMEVAL: $(scontrol show job "$fin" | sed -n 's/.*Dependency=\([^ ]*\).*/\1/p')"
   else
     submit mfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:${evl:+$evl:}$PMEVAL$gate" --wrap="$FINAL"

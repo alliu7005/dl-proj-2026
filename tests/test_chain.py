@@ -1,11 +1,15 @@
 """Tests for queueing the v6 stages behind each other (AFTER=<Slurm dependency> in pace/v2_data.sh and
-pace/v2_btft.sh) and pace/v2_data.sh's PM2S arm (in stage 3, or alone with STAGE=pm2s), run with
-stand-ins for sbatch, squeue (QUEUED="name=id ..." are the jobs queued) and scontrol (calls logged)."""
+pace/v2_btft.sh), pace/v2_data.sh's PM2S arm (in stage 3, or alone with STAGE=pm2s) and its STAGE=extend
+(with pace/v2_jobs.sh's extend task), run with stand-ins for sbatch, squeue (QUEUED="name=id ..." are
+the jobs queued) and scontrol (calls logged)."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -273,9 +277,120 @@ def test_btft_resume():
     assert r.returncode == 0 and "no btprep pending" in r.stdout and len(jobs) == 9
 
 
+EXT_QUEUED = "mresume=7448953 meval=7448954 mpm=7448956 mpmres=7448957 mpmeval=7448958 mfinal=7448959"
+
+
+def test_data_extend():
+    """STAGE=extend as on 2026-12-01: mext / mextl after the queued mresume, mpmext after mpmres (mpm running,
+    with the old --patience 8); the pending meval made to wait for mext / mextl too, mpmeval for mpmext.
+    With mpm still pending: no mpmext (it trains with --patience 0). Refused a second time. With stage 3
+    over: nothing to wait for, and told to run the whole pieces again."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    files = DATA_FILES + PM2S_FILES
+    calls = []
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "extend", "QUEUED": EXT_QUEUED, "RUNNING": "mpm",
+                                             "DEP_OF": "7448953"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mext", "mextl", "mpmext"], list(jobs)
+    assert dep(jobs["mext"][1]) == dep(jobs["mextl"][1]) == "afterany:7448953"
+    assert dep(jobs["mpmext"][1]) == "afterany:7448957"
+    assert "v2_jobs.sh extend meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria" in jobs["mext"][1]
+    assert "v2_jobs.sh extend meter_v6_large meter_v6_large_s1" in jobs["mextl"][1]
+    pm = jobs["mpmext"][1]
+    assert "extend meter_v6_pmhs && bash pace/v2_jobs.sh trackers meter_v6_pmhs" in pm
+    assert "outputs/runs/pm2s_hos/best.pt" in pm and "PM2S_TAG=hos" in pm and "PM2S_WEIGHTS" not in jobs["mext"][1]
+    for name, (_, c) in jobs.items():
+        assert "PUBLISH=0" in c and "--gres=gpu:1" in c and "--kill-on-invalid-dep" not in c, name
+    ext = f"{jobs['mext'][0]}:{jobs['mextl'][0]}"
+    assert calls == ["show job 7448954", f"update JobId=7448954 Dependency=afterany:7448953,afterany:{ext}",
+                     "show job 7448958", f"update JobId=7448958 Dependency=afterany:7448953,afterany:{jobs['mpmext'][0]}"], calls
+    # mpm still pending: it reads the recipe (--patience 0) when it starts
+    calls = []
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "extend", "QUEUED": EXT_QUEUED, "DEP_OF": "7448953"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mext", "mextl"] and "trains with --patience 0" in r.stdout, (list(jobs), r.stdout)
+    assert [c.split()[0] for c in calls] == ["show", "update"] and "7448954" in calls[1]
+    # twice: refused
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "extend", "QUEUED": EXT_QUEUED + " mextl=5"})
+    assert r.returncode == 1 and "queued already" in r.stdout and not jobs
+    # stage 3 over (meter_v6_pmhs trained): waits for nothing; the whole pieces are to be run again
+    calls = []
+    st = ("outputs/runs/meter_v6_pmhs/status.json", '{"phase": "done", "step": 30000, "total_steps": 80000}')
+    r, jobs = run("pace/v2_data.sh", files + [st], {"STAGE": "extend"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mext", "mextl", "mpmext"] and all(dep(c) is None for _, c in jobs.values())
+    assert "no meval pending" in r.stdout and "no mpmeval pending" in r.stdout and not calls
+    # without the PM2S arm's run: no mpmext
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "extend"})
+    assert r.returncode == 0 and list(jobs) == ["mext", "mextl"], list(jobs)
+
+
+def run_jobs(task: list, runs: dict, eval_newer: tuple = ()) -> tuple[subprocess.CompletedProcess, list]:
+    """pace/v2_jobs.sh <task...> in a scratch repo whose outputs/runs/<name>/status.json are ``runs``
+    (each with a best.pt; an eval_meter.json newer than it for those in ``eval_newer``), python stood in
+    for (its -c calls run for real, the rest logged): (the run, the python calls)."""
+    from tests.batch_env import batch_env
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        (tmp / "pace").mkdir()
+        shutil.copy(ROOT / "pace" / "v2_jobs.sh", tmp / "pace")
+        old = time.time() - 100
+        for name, st in runs.items():
+            d = tmp / "outputs" / "runs" / name
+            d.mkdir(parents=True)
+            (d / "status.json").write_text(st)
+            (d / "best.pt").write_text("x")
+            os.utime(d / "best.pt", (old, old))
+            if name in eval_newer:
+                (d / "eval_meter.json").write_text("{}")
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "python").write_text('#!/bin/bash\n[ "$1" = -c ] && exec "$REALPY" "$@"\n'
+                                            'echo "python $*" >> "$CALLS"\nexit 0\n')
+        (tmp / "bin" / "python").chmod(0o755)
+        r = subprocess.run([shutil.which("bash"), "-c", 'export PATH="$PWD/bin:$PATH"; bash pace/v2_jobs.sh "$@"', "x"] + task,
+                           cwd=tmp, capture_output=True, text=True,
+                           env=batch_env(CALLS=str(tmp / "calls.txt"), REALPY=Path(sys.executable).as_posix(), PUBLISH="0"))
+        calls = (tmp / "calls.txt").read_text().splitlines() if (tmp / "calls.txt").exists() else []
+        return r, calls
+
+
+def test_jobs_extend():
+    """pace/v2_jobs.sh extend: an early-stopped run goes on (--resume --extend, its recipe's --patience 0) and
+    is evaluated again (its best.pt newer than its evaluation); one that ran all its steps is left alone
+    (evaluated after its best.pt: not again); one still training fails the task, untouched."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    runs = {"meter_v6": '{"phase": "done", "step": 22000, "total_steps": 80000, "best": 0.74, "best_step": 6000}',
+            "meter_v6_s1": '{"phase": "done", "step": 80000, "total_steps": 80000, "best": 0.78, "best_step": 68000}',
+            "meter_v6_noaria": '{"phase": "train", "step": 30000, "total_steps": 80000, "best": 0.75, "best_step": 10000}'}
+    r, calls = run_jobs(["extend", "meter_v6", "meter_v6_s1", "meter_v6_noaria"], runs, eval_newer=("meter_v6", "meter_v6_s1"))
+    assert r.returncode == 1, r.stdout + r.stderr
+    train = [c for c in calls if "train_meter.py" in c]
+    assert len(train) == 1 and "--name meter_v6 " in train[0], calls
+    for flag in ("--resume --extend", "--patience 0", "--steps 80000", "--max-hours 7.5"):
+        assert flag in train[0], flag
+    assert "58000 steps short" in r.stdout and "meter_v6_s1: ran all its steps already" in r.stdout
+    assert "meter_v6_noaria: not trained to its end" in r.stdout
+    # the stand-in trains nothing: meter_v6's best.pt is older than its evaluation, so it is not evaluated again
+    assert not [c for c in calls if "eval_meter.py" in c], calls
+    # its best.pt moved (no evaluation newer): evaluated again
+    r, calls = run_jobs(["extend", "meter_v6", "meter_v6_s1"], runs, eval_newer=("meter_v6_s1",))
+    assert r.returncode == 0, r.stdout + r.stderr
+    ev = [c for c in calls if "eval_meter.py" in c]
+    assert len(ev) == 1 and "--run meter_v6 " in ev[0] + " ", calls
+
+
 def test_meter_recipe():
-    """meter_v6_pmhs: round 9's PM2S recipe on the v6 data, tuned with PM2S's errors, tested with its beats."""
+    """meter_v6_pmhs: round 9's PM2S recipe on the v6 data, tuned with PM2S's errors, tested with its beats.
+    Every v6 meter model runs all 80k steps (--patience 0)."""
     j = (ROOT / "pace" / "v2_jobs.sh").read_text(encoding="utf-8")
+    v6 = [ln for ln in j.splitlines() if ln.startswith("    meter_v6") and "echo \"--" in ln]
+    assert len(v6) == 9, len(v6)
+    for ln in v6:
+        assert "--steps 80000 --patience 0" in ln, ln
     line = next(ln for ln in j.splitlines() if ln.strip().startswith("meter_v6_pmhs)"))
     for flag in ("--tracked pm2s", "--beat-noise configs/beat_noise_pm2s_hos.json", "--steps 80000", "--gangqinpu-share 0.5"):
         assert flag in line, flag

@@ -151,7 +151,15 @@ for r in nl_v6 nl_v6_large nl_v6_noaria meter_v6 meter_v6_s1 meter_v6_ne meter_v
 ```
 
 Every line should say `"phase": "done"`. One that does not after its jobs: `STAGE=train bash pace/v2_data.sh`
-again resumes it (finished runs are skipped). `meter_v6_pmhs` is the PM2S arm (the v6 meter for round 9's
+again resumes it (finished runs are skipped). A meter model whose `status.json` `step` is short of its
+`total_steps` was ended by early stopping (the v6 recipes before 2026-12-01): take it on to its last step,
+the whole pieces (`meval`, `mpmeval`) made to wait for it,
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && STAGE=extend bash pace/v2_data.sh && squeue -u $USER
+```
+
+ `meter_v6_pmhs` is the PM2S arm (the v6 meter for round 9's
 `pm2s_hos` beats, the tracker a fine-tuned Beat This! has to beat); it is left out, with a note, if
 `outputs/runs/pm2s_hos/best.pt` is not on this account. Copied in later (Michael's `pm2s_for_dat.tgz`, unpacked
 in the repo folder), add it alone, behind the stage 3 jobs still queued:
