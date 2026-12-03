@@ -1911,7 +1911,12 @@ every v6 system is `_bd`, and no v6 labeller had its beat decoding tuned (`beat_
 `system_scores.py` skipped them; stage 3 now tunes them in `mresume`, and `STAGE=evals bash pace/v2_data.sh`
 tunes them (`mbd`, `mbdl`, `mbdn`) and scores the 15 systems two to a job. The fine-tunes' resumes failed
 too: Lightning 2.6 loads a checkpoint weights-only, which refused the numpy scalars in `last.ckpt`;
-`scripts/train_beat_this.py` loads its own checkpoint in full since.
+`scripts/train_beat_this.py` loads its own checkpoint in full since. Resubmitted, they loaded and each
+stopped at its first step (5-15 min jobs, `stopped (run again to resume) after epoch 7 of 10`, one
+`final.ckpt` of ten, `btprep` failing on the missing `models.json` and its jobs cancelled): `--max-hours`
+went to Lightning's `max_time` timer, which keeps its elapsed time in the checkpoint and restores it on
+resume, so the 3.5 h the first session spent was already used up. `--max-hours` is a timer of the
+session's own hours since (`session_timer`; `tests/test_bt.py test_resume_max_hours` reproduces both).
 
 ### Articulation pilot: plan (2026-11-27)
 
