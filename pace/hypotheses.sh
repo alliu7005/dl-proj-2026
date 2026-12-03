@@ -11,7 +11,7 @@
 #   hyp_ctx      hyp_real with half of the contexts corrupted         - hyp_real   H2: imperfect contexts
 # (H2 uses synthetic corruption only, not the model's own predictions.)
 #   job          what                                                              waits for
-#   htests       tests/test_hypotheses.py (CPU)                                     -
+#   htests       tests/test_hypotheses.py, metrical labels where missing (CPU)       -
 #   h_<arm>      both seeds side by side on one GPU, then evaluated                 htests (ok)
 #   hreport      outputs/hypotheses/report.md (CPU)                                 the four arms (finished or not)
 # A job cut off by its time limit: run this script again once nothing of it is queued. Finished runs are
@@ -57,19 +57,23 @@ if [ "${1:-}" = run ]; then   # inside a job: one arm, every seed at once
   exit $bad
 fi
 
-for f in data/processed/vocab.json data/processed/train/index.npy data/processed/train/metrical.npy \
+for f in data/processed/vocab.json data/processed/train/index.npy \
   data/processed/val/index.npy data/processed/test/index.npy data/processed/test_periscope/index.npy \
   data/processed/test_transcribed/index.npy; do
-  [ -e "$f" ] || { echo "no $f: build the data first (docs/data.md; metrical.npy: scripts/build_metrical.py)"; exit 1; }
+  [ -e "$f" ] || { echo "no $f: build the data first (docs/data.md)"; exit 1; }
 done
+grep -qm1 '"pianocore"' data/processed/train/meta.jsonl || { echo "no PERiScoPe windows in data/processed/train: H2 and H3 need them (docs/data.md)"; exit 1; }
 if squeue -u "$USER" -h -o %j | grep -qE '^(h_hyp_|hreport|htests)'; then
   echo "hypothesis jobs are queued or running already: squeue -u \$USER"; exit 1
 fi
 mkdir -p outputs/hypotheses
 export STEPS SEEDS
-tests=$(sbatch --parsable -J htests -o slurm-htests-%j.out -c 4 --mem=24G -t 0:30:00 \
-  --wrap="source pace/common.sh; python -m tests.test_hypotheses")
-echo "tests: job $tests"
+# the metrical head's labels, where this data build lacks them (minutes; the training job would otherwise align
+# every window on the fly)
+LABELS="for s in train val val_transcribed; do [ ! -e data/processed/\$s/index.npy ] || [ -e data/processed/\$s/metrical.npy ] || python scripts/build_metrical.py --splits \$s --workers 8 || exit 1; done"
+tests=$(sbatch --parsable -J htests -o slurm-htests-%j.out -c 8 --mem=32G -t 1:00:00 \
+  --wrap="source pace/common.sh; python -m tests.test_hypotheses && $LABELS")
+echo "tests, and the metrical labels where missing: job $tests"
 ends=""
 for arm in $ARMS; do
   id=$(sbatch --parsable -J "h_$arm" -o "slurm-h_$arm-%j.out" --gres=gpu:1 "--constraint=${GPUS:-cuda13}" -c 16 \

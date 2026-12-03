@@ -126,9 +126,11 @@ def test_batch():
         tmp = Path(t)
         (tmp / "pace").symlink_to(ROOT / "pace")
         files = ["vocab.json"] + [f"{s}/index.npy" for s in ("train", "val", "test", "test_periscope", "test_transcribed")]
-        for f in files + ["train/metrical.npy"]:
+        for f in files:
             (tmp / "data/processed" / f).parent.mkdir(parents=True, exist_ok=True)
             (tmp / "data/processed" / f).write_text("x")
+        meta = tmp / "data/processed/train/meta.jsonl"
+        meta.write_text('{"dataset": "asap"}\n')
         (tmp / "bin").mkdir()
         (tmp / "bin" / "sbatch").write_text('#!/bin/bash\nn=$(( $(cat "$SUBMITS.n" 2>/dev/null || echo 100) + 1 ))\n'
                                             'echo $n > "$SUBMITS.n"\nprintf "%s\\t%s\\n" "$n" "$*" >> "$SUBMITS"\necho $n\n')
@@ -136,6 +138,9 @@ def test_batch():
         for f in (tmp / "bin").iterdir():
             f.chmod(0o755)
         env = batch_env(SUBMITS=str(tmp / "jobs.txt"), USER="me", PATH=f"{tmp / 'bin'}:{os.environ['PATH']}")
+        r = subprocess.run(["bash", "pace/hypotheses.sh"], cwd=tmp, env=env, capture_output=True, text=True)
+        assert r.returncode == 1 and "no PERiScoPe" in r.stdout           # an ASAP-only build would make H3 empty
+        meta.write_text('{"dataset": "asap"}\n{"dataset": "pianocore"}\n')
         r = subprocess.run(["bash", "pace/hypotheses.sh"], cwd=tmp, env={**env, "QUEUED": "h_hyp_real"}, capture_output=True, text=True)
         assert r.returncode == 1 and not (tmp / "jobs.txt").exists()      # never two copies at once
         r = subprocess.run(["bash", "pace/hypotheses.sh"], cwd=tmp, env=env, capture_output=True, text=True)
@@ -143,6 +148,7 @@ def test_batch():
         rows = [ln.split("\t") for ln in (tmp / "jobs.txt").read_text().splitlines()]
         by = {x[1].split("-J ")[1].split()[0]: x for x in rows}
         assert list(by) == ["htests"] + [f"h_{a}" for a in ARMS] + ["hreport"]
+        assert "build_metrical.py --splits $s" in by["htests"][1]
         for a in ARMS:
             assert "--dependency=afterok:101" in by[f"h_{a}"][1] and f"run {a}" in by[f"h_{a}"][1]
         assert "afterany:102:103:104:105" in by["hreport"][1]
