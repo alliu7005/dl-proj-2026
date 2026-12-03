@@ -538,6 +538,71 @@ def test_resume_numpy_checkpoint():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_resume_max_hours():
+    """--max-hours counts the resumed session's own hours: Lightning's Timer (Trainer's max_time) restores
+    the elapsed time from the checkpoint, so a run stopped at its 3.5 h ran one step on resume and stopped
+    again (the nine STAGE=resume jobs, 2026-12-02). Reproduced with max_time; session_timer trains on."""
+    try:
+        import pytorch_lightning as pl
+    except ImportError:
+        print("  (skipped: no pytorch-lightning)")
+        return
+    import time
+
+    import torch
+
+    from scripts.train_beat_this import fit, session_timer
+
+    class Tiny(pl.LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(2, 1)
+
+        def training_step(self, batch, i):
+            time.sleep(0.02)   # a step longer than Windows' clock tick (~15 ms): the timer sees it
+            return self.lin(batch[0]).pow(2).mean()
+
+        def configure_optimizers(self):
+            return torch.optim.SGD(self.parameters(), lr=0.1)
+
+    def loader():
+        return torch.utils.data.DataLoader(torch.utils.data.TensorDataset(torch.randn(8, 2)), batch_size=4)
+
+    def trainer(tmp, epochs, **kw):
+        return pl.Trainer(max_epochs=epochs, accelerator="cpu", devices=1, logger=False, enable_progress_bar=False,
+                          enable_model_summary=False, enable_checkpointing=False, default_root_dir=str(tmp), **kw)
+
+    def spent(path, hours):   # the checkpoint of a session that ran its hours (every timer's state there)
+        ck = torch.load(path, weights_only=False)
+        for state in ck.get("callbacks", {}).values():
+            if "time_elapsed" in state:
+                state["time_elapsed"] = {k: hours * 3600 for k in state["time_elapsed"]}
+        torch.save(ck, path)
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        resume = tmp / "last.ckpt"
+        t = trainer(tmp, 1, max_time={"hours": 3.5})   # the first session, as the jobs ran it before
+        fit(t, Tiny(), loader(), resume)
+        t.save_checkpoint(str(resume))
+        spent(resume, 3.5)
+        t = trainer(tmp, 3, max_time={"hours": 3.5})   # the failure: one step, then stopped
+        fit(t, Tiny(), loader(), resume)
+        assert t.global_step <= 3 and t.current_epoch < 3, (t.global_step, t.current_epoch)
+        t = trainer(tmp, 3, callbacks=[session_timer(3.5)])
+        fit(t, Tiny(), loader(), resume)
+        assert t.current_epoch == 3 and t.global_step == 6, (t.global_step, t.current_epoch)
+        t.save_checkpoint(str(resume))                  # session_timer's own state, spent: still its own hours
+        spent(resume, 3.5)
+        t = trainer(tmp, 4, callbacks=[session_timer(3.5)])
+        fit(t, Tiny(), loader(), resume)
+        assert t.current_epoch == 4
+        t = trainer(tmp, 6, callbacks=[session_timer(1e-9)])   # and it still stops at its own limit
+        fit(t, Tiny(), loader(), resume)
+        assert t.current_epoch < 6 and t.global_step <= 9, (t.global_step, t.current_epoch)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_mmnpz_numpy():
     """Beat This!'s memory-mapped .npz reader works on this numpy (2.5 lost the private header helpers
     it calls from numpy.lib.format: src/bt_compat.py puts them back)."""

@@ -289,7 +289,8 @@ def test_btft_resume():
     assert dep(jobs["ftmrfull"][1]) == "afterany:7438800" and dep(jobs["ftmr2"][1]) == "afterany:7438802"
     assert "bt_ftm_fold3: finished" in r.stdout
     for name, (_, c) in jobs.items():
-        assert "-t 4:00:00" in c and "--max-hours 3.5" in c and "--finetune" in c, name
+        limit, hours = ("5:00:00", "4.5") if name.endswith("full") else ("4:00:00", "3.5")
+        assert f"-t {limit}" in c and f"--max-hours {hours}" in c and "--finetune" in c, name
         assert ("--multitask" in c) == name.startswith("ftm"), name
         assert "--kill-on-invalid-dep" not in c, name
     assert "--name bt_ft_fold2 " in jobs["ftr2"][1] and "--fold 2 " in jobs["ftr2"][1]

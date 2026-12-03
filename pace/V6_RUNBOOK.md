@@ -233,8 +233,11 @@ cd ~/scratch/dl-proj-2026 && git pull && STAGE=resume bash pace/v2_btft.sh && sq
 
 **If those resume jobs failed** and `btprep` with them (2026-12-02: every resume ended in `UnpicklingError:
 Weights only load failed`, Lightning 2.6 loading `last.ckpt` weights-only; `scripts/train_beat_this.py`
-loads it in full since), resubmit them, and step 5 behind them (with no `btprep` pending, `STAGE=resume`
-queues none):
+loads it in full since), or ended within minutes with `stopped (run again to resume)` and `btprep` failed on
+a missing `models.json` (the second try, 2026-12-02: Lightning's `max_time` timer restored the 3.5 h already
+spent from `last.ckpt` and stopped each run at its first step; `--max-hours` counts the session's own hours
+since, `session_timer`), resubmit them, and step 5 behind them (with no `btprep` pending, `STAGE=resume`
+queues none). `ls outputs/beat_this/bt_ft*/final.ckpt | wc -l` should say 10 before `btprep` runs:
 
 ```bash
 cd ~/scratch/dl-proj-2026 && git pull && STAGE=resume bash pace/v2_btft.sh && AFTER=afterany:$(squeue -h -u $USER -n ftrfull,ftr0,ftr1,ftr2,ftr3,ftmrfull,ftmr0,ftmr1,ftmr2,ftmr3 -o %i | paste -sd: -) STAGE=use bash pace/v2_btft.sh && squeue -u $USER

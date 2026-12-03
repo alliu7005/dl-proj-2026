@@ -55,7 +55,8 @@
 #   ftres       the plain ones not finished: resumed; ftmres: the multi-task ones          their jobs (any)
 # STAGE=resume (2026-12-01: the fine-tunes went at half the expected pace, and ftres gives each run
 # 1.4 h in turn, too little for the folds to reach the recipe's 10 epochs):
-#   ftrfull, ftr0-3 (ftmr...)  each unfinished run resumed, up to 3.5 h                     the job training it (any)
+#   ftrfull, ftr0-3 (ftmr...)  each unfinished run resumed, up to 3.5 h (a full one 4.5 h)  the job training it (any)
+#   (--max-hours: the job's own hours; until 2026-12-02 Lightning's timer counted the earlier jobs' too)
 #   the pending ftres / ftmres cancelled (two jobs never train one run at once; a running one is waited
 #   for instead), and a pending btprep made to wait for these (and mresume) instead of them
 # Stage 3 (use)
@@ -221,17 +222,17 @@ if [ "$STAGE" = resume ]; then
       echo "${tag}res (job $res) is running: the jobs below wait for it"
     fi
     for x in full $(for ((f = 0; f < K; f++)); do echo $f; done); do
-      if [ "$x" = full ]; then
-        r=${set}_full trainer=${tag}full
+      if [ "$x" = full ]; then   # every fold's data: ~0.75 h an epoch, four left on 2026-12-02 (bt_ftm_full)
+        r=${set}_full trainer=${tag}full hours=4.5 limit=5:00:00
       else
         p=$((x - x % 2))
-        r=${set}_fold$x trainer=${tag}$p$((p + 1))
+        r=${set}_fold$x trainer=${tag}$p$((p + 1)) hours=3.5 limit=4:00:00
       fi
       if [ -f "outputs/beat_this/$r/final.ckpt" ]; then echo "$r: finished"; continue; fi
       w=$(queued "$trainer")
       w=${w}${res:+:$res}
       w=${w#:}
-      submit "${tag}r$x" "${G[@]}" -c 16 --mem=96G -t 4:00:00 ${w:+"--dependency=afterany:$w"} --wrap="$ENV; $(run $set $x 3.5)"
+      submit "${tag}r$x" "${G[@]}" -c 16 --mem=96G -t $limit ${w:+"--dependency=afterany:$w"} --wrap="$ENV; $(run $set $x $hours)"
       new="${new:+$new:}$ID"
       echo "$r resumed${w:+ after job(s) $w}: job $ID"
     done

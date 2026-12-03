@@ -21,7 +21,7 @@ optimiser and schedule. --finetune: a fine-tuning recipe (lr 1e-4, 200 warmup st
 no precomputed pitch / tempo variants, which our export does not make). It was 20 epochs until
 2026-12-01: bt_ft_full's validation F moved from 0.849 to 0.857 (beat) and 0.757 to 0.765 (downbeat)
 between epochs 4 and 9 while its validation loss rose, at 0.75 h an epoch. --max-hours stops cleanly
-before a job's limit; run again, it resumes (last.ckpt). A run whose last.ckpt already has the epochs
+before a job's limit (this session's hours: session_timer); run again, it resumes (last.ckpt). A run whose last.ckpt already has the epochs
 asked for, or more (one started under the longer recipe; Lightning refuses to resume past max_epochs),
 is finished with those weights as they are. Writes outputs/beat_this/<name>/: last.ckpt
 (to resume), final.ckpt (the weights only: beat_this.inference loads it), status.json, metrics.csv.
@@ -112,6 +112,19 @@ def numpy_globals() -> list:
     """The numpy types a checkpoint holding numpy scalars pickles (a scalar, its dtype and dtype class)."""
     import numpy as np
     return [np._core.multiarray.scalar, np.dtype] + [getattr(np.dtypes, n) for n in dir(np.dtypes) if n.endswith("DType")]
+
+
+def session_timer(hours: float):
+    """--max-hours: a Timer callback counting this session's hours alone. Lightning's own (Trainer's
+    max_time) stores its elapsed time in the checkpoint and restores it on resume, so a run stopped at
+    its limit stopped again at its first step once resumed: the nine STAGE=resume jobs of
+    pace/v2_btft.sh each ran a step and ended (2026-12-02), 'stopped (run again to resume)' forever."""
+    from pytorch_lightning.callbacks import Timer
+
+    class SessionTimer(Timer):
+        def load_state_dict(self, state_dict):   # the checkpoint's elapsed time: not this session's
+            pass
+    return SessionTimer(duration={"hours": hours}, interval="step")
 
 
 def fit(trainer, model, dm, resume: Path):
@@ -303,9 +316,9 @@ def main(argv=None):
     trainer = pl.Trainer(max_epochs=epochs, accelerator=device, devices=1,
                          precision=precision,
                          accumulate_grad_batches=args.accumulate, check_val_every_n_epoch=args.val_every,
-                         num_sanity_val_steps=0, callbacks=[ckpt],
+                         num_sanity_val_steps=0,
+                         callbacks=[ckpt] + ([session_timer(args.max_hours)] if args.max_hours else []),
                          logger=pl.loggers.CSVLogger(str(run), name="", version=""),
-                         max_time={"hours": args.max_hours} if args.max_hours else None,
                          enable_progress_bar=False, deterministic=False)
     t = time.perf_counter()
     fit(trainer, model, dm, resume)
