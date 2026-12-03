@@ -146,6 +146,9 @@ def main(argv=None):
     ap.add_argument("--max-notes", type=int, default=1024)
     ap.add_argument("--context-before", type=int, default=64)
     ap.add_argument("--context-after", type=int, default=32)
+    ap.add_argument("--rope", default="time", choices=["time", "time_pitch", "time_pitch_grid"],
+                    help="what attention measures distance in (src/labeller.py): seconds; and semitones (after DuET, "
+                         "arXiv 2610.21467); and the note's place in the metrical grid")
     ap.add_argument("--noise", default="configs/noise_stats.json")
     ap.add_argument("--grid-noise", type=float, default=0.0,
                     help="share of training windows whose true grid gets the beat tracker's timing (GridNoise)")
@@ -254,6 +257,8 @@ def main(argv=None):
     first = train[0] if not hasattr(train, "synthetic") else train.synthetic[0]
     cfg = dict(n_sub=space.n_sub, n_dur=space.n_dur, n_features=int(first["notes"].shape[1]), dropout=args.dropout,
                max_notes=args.max_notes, **ctx, **PRESETS[args.size])
+    if args.rope != "time":   # only then: earlier runs' configs stay as they are
+        cfg["rope"] = args.rope
     stats = data / "feature_stats.json"
     if stats.exists():
         st = json.loads(stats.read_text())

@@ -64,7 +64,7 @@ from src.eval.metrics import Accumulator  # noqa: E402
 from src.metrical import aux_counts, aux_loss, aux_scores  # noqa: E402
 from src.model import token_loss  # noqa: E402
 from src.preprocessing.noise import NoiseModel  # noqa: E402
-from src.preprocessing.vocab import EOS, pin_vocab  # noqa: E402
+from src.preprocessing.vocab import EOS, UNK, pin_vocab  # noqa: E402
 from src.scoreformer import PRESETS, build_model  # noqa: E402
 
 D = Path("data/processed")
@@ -208,6 +208,14 @@ def main():
     ap.add_argument("--context-noise", type=float, default=0.0,
                     help="fraction of training windows whose context (prompt) is corrupted with the kind of "
                          "errors a model's own previous output contains (src.dataset.ContextNoise); 0 = off")
+    ap.add_argument("--history-mask", type=float, default=0.0,
+                    help="share of the decoder's input tokens (context and history) hidden as <unk> in training, so it "
+                         "reads the notes and not only its own output; targets unchanged (after Beyer & Dai 2024 and "
+                         "DuET, arXiv 2610.21467, which hide 75%% of whole note records; ours are single tokens)")
+    ap.add_argument("--history-mask-kind", default="all", choices=["all", "metrical"],
+                    help="metrical: hide only the tokens that say where in the bar the model thinks it is (time "
+                         "signatures, positions), the ones whose errors are copied from window to window; pitches, "
+                         "lengths and bar lines stay")
     ap.add_argument("--beats", action="store_true",
                     help="beat features per note (src/beats.py): ground truth + tracker-like noise in training")
     ap.add_argument("--beat-noise", default="configs/beat_noise.json",
@@ -425,6 +433,8 @@ def main():
                              min_lr_frac=args.min_lr_frac, phase=phase, cool=cool)
 
     weights = torch.tensor(vocab.loss_weights(args.ornament_weight), device=device)
+    hideable = torch.tensor([i > 4 and (args.history_mask_kind == "all" or t.startswith(("ts_", "pos_", "sub_")))
+                             for i, t in enumerate(vocab.itos)], device=device)
     step, epoch, best = 0, 0, float("inf")
     in_epoch = 0
     best_step = 0  # step of the best validation loss (early stopping)
@@ -526,8 +536,12 @@ def main():
                 in_epoch += 1
                 wait_int += time.time() - t_wait
                 b = {k: v.to(device, non_blocking=True) for k, v in b.items()}
+                dec_in = b["target"][:, :-1]
+                if args.history_mask > 0:   # not <pad> <bos> <eos> <unk> <sep> (ids 0-4)
+                    hide = (torch.rand(dec_in.shape, device=device) < args.history_mask) & hideable[dec_in]
+                    dec_in = dec_in.masked_fill(hide, vocab.stoi[UNK])
                 with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
-                    logits, aux = fwd(b["notes"], b["note_mask"], b["target"][:, :-1], return_aux=True)
+                    logits, aux = fwd(b["notes"], b["note_mask"], dec_in, return_aux=True)
                 loss = token_loss(logits, b["target"], b["loss_mask"], weights, args.label_smoothing)
                 if aux is not None:
                     loss = loss + args.aux_weight * aux_loss(aux, b["downbeat"], b["phase"])

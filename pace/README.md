@@ -1445,3 +1445,18 @@ git pull && bash pace/hypotheses.sh
 `outputs/hypotheses/report.md` after `hreport`. To bring it back:
 `tar czf hypotheses.tgz outputs/hypotheses outputs/runs/hyp_*/{config.json,status.json,log.csv,eval_pieces_best.json}`.
 A job cut off by its time limit: the same command again once nothing of it is queued.
+
+## New ideas built on newer papers: grid-aware attention, the bar position hidden (after H1-H3; 8 jobs)
+
+`pace/borrow.sh` tests two extensions of ideas from DuET (Zeng & Wang, arXiv 2610.21467) and Beyer & Dai, each against
+our model as it is and against the papers' own idea in our model, two seeds each:
+- **grid-aware attention** in the note labeller (`--rope time_pitch_grid`): attention measures distance in seconds,
+  semitones (DuET's) and the place in the metrical grid (ours: our grid exists before the notes are labelled);
+- **the bar position hidden** in the seq2seq decoder's training (`--history-mask 0.5 --history-mask-kind metrical`): only
+  the tokens whose errors are copied from window to window, where the papers hide any.
+
+```bash
+git pull && bash pace/borrow.sh
+```
+
+It queues behind `pace/hypotheses.sh`'s `hreport`. `outputs/borrow/report.md` after `w_report`.

@@ -227,6 +227,12 @@ nl_flags() {
     nl_gq_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000" ;;
     # round 14: nl_gq_p20k's recipe from the masked-note pretraining on Aria-MIDI (scripts/pretrain_labeller.py)
     nl_gq_ptl_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --init outputs/runs/nl_pt/best.pt" ;;
+    # pace/borrow.sh: the same, another seed; with time-pitch attention (tp, DuET's); with the grid in it too (tpg, ours)
+    nl_gq_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --seed 1" ;;
+    nl_gq_tp_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --rope time_pitch" ;;
+    nl_gq_tp_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --rope time_pitch --seed 1" ;;
+    nl_gq_tpg_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --rope time_pitch_grid" ;;
+    nl_gq_tpg_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --rope time_pitch_grid --seed 1" ;;
     nl_gq_art_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --articulation 0.5" ;;
     # nl_gq's recipe, the training notes whose written split the performance contradicts left out of
     # the loss (src/notelabels.py contradicted; scripts/audit_labels.py)

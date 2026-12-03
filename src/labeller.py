@@ -24,7 +24,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .notelabels import N_FLAGS, N_POS, Placed, unflag
+from .notelabels import FOURIER_PERIODS, N_FLAGS, N_GRID_FEATURES, N_POS, Placed, unflag
 from .scoreformer import EncoderLayer, NoteEmbedding, ScoreformerConfig, rope_angles
 
 PRESETS = {
@@ -54,6 +54,7 @@ class LabellerConfig:
     n_vel_bins: int = 32
     context_before: int = 0
     context_after: int = 0
+    rope: str = "time"         # what the rotary attention measures distance in: time, time_pitch, time_pitch_grid (below)
     n_pos: int = N_POS
     n_staff: int = N_STAFF
     n_flags: int = N_FLAGS
@@ -64,6 +65,17 @@ class LabellerConfig:
     def heads(self) -> list[tuple[str, int]]:
         return [("keep", 1), ("delta", 3), ("pos", self.n_pos), ("sub", self.n_sub), ("dur", self.n_dur),
                 ("staff", self.n_staff), ("flags", self.n_flags)]
+
+
+def grid_rotation(notes: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """cos, sin [B, 1, N, len(FOURIER_PERIODS) + 1] of each note's place in the grid, read off its grid features
+    (src/notelabels.py grid_features, the last N_GRID_FEATURES columns: sin, cos of the position in quarters at
+    each period, then of the phase in the bar; last of all "has a grid"). No grid: no rotation."""
+    g = notes[..., -N_GRID_FEATURES:].float()
+    k = 2 * (len(FOURIER_PERIODS) + 1)
+    has = g[..., -1:] > 0.5
+    sin, cos = g[..., 0:k:2], g[..., 1:k:2]
+    return torch.where(has, cos, torch.ones_like(cos))[:, None], (sin * has)[:, None]
 
 
 class NoteLabeller(nn.Module):
@@ -83,7 +95,27 @@ class NoteLabeller(nn.Module):
         self.sizes = c.heads()
         self.head = nn.Linear(c.d_model, sum(n for _, n in self.sizes))
         dh = c.d_model // c.n_heads
-        periods = torch.logspace(math.log10(c.time_min_period), math.log10(c.time_max_period), dh // 2)
+        if c.rope not in ("time", "time_pitch", "time_pitch_grid"):
+            raise ValueError(f"rope {c.rope!r}")
+        if c.rope == "time":
+            periods = torch.logspace(math.log10(c.time_min_period), math.log10(c.time_max_period), dh // 2)
+        else:
+            # time_pitch: half of each head's rotary pairs turn with the onset (periods 0.1-64 s), half with the pitch
+            # (12-256 semitones), as TPRoPE (DuET, Zeng & Wang 2026, arXiv 2610.21467, eq. 8).
+            # time_pitch_grid, ours: the grid is decided before the notes are labelled, so some pairs turn with the
+            # note's place in it: its position in quarters at notelabels.FOURIER_PERIODS and its phase in the bar.
+            # Attention then also compares places in the beat and in the bar, whatever the tempo: "on the same beat of
+            # another bar", "half a beat after it". The sines and cosines are the grid features themselves
+            # (grid_rotation). Related: Wang & Huang 2026 (arXiv 2610.29928) give a learned bar phase to an
+            # audio-to-score decoder as an input; here it is a relative distance inside the labeller's attention.
+            n_grid = (len(FOURIER_PERIODS) + 1) if c.rope == "time_pitch_grid" else 0
+            n_pitch = (dh // 2 - n_grid) // 2
+            n_time = dh // 2 - n_grid - n_pitch
+            if min(n_pitch, n_time) < 2:
+                raise ValueError(f"rope {c.rope}: heads of {dh} are too small")
+            periods = torch.logspace(math.log10(0.1), math.log10(64), n_time)
+            pitch = torch.logspace(math.log10(12), math.log10(256), n_pitch)
+            self.register_buffer("pitch_freq", 2 * math.pi / pitch, persistent=False)
         self.register_buffer("time_freq", 2 * math.pi / periods, persistent=False)
         for name, p in self.named_parameters():
             if p.dim() == 2:
@@ -99,6 +131,12 @@ class NoteLabeller(nn.Module):
         """{head: logits [B, N, size]} (keep: [B, N] logit, flags: [B, N, n_flags] logits)."""
         h, onset = self.embed(notes, note_mask)
         cos, sin = rope_angles(onset, self.time_freq)
+        if self.cfg.rope != "time":
+            pc, ps = rope_angles(notes[..., 0] - 60, self.pitch_freq)
+            cos, sin = torch.cat([cos, pc], -1), torch.cat([sin, ps], -1)
+        if self.cfg.rope == "time_pitch_grid":
+            gc, gs = grid_rotation(notes)
+            cos, sin = torch.cat([cos, gc], -1), torch.cat([sin, gs], -1)
         mask = note_mask[:, None, None, :]
         for layer in self.enc:
             h = layer(h, cos, sin, mask)
