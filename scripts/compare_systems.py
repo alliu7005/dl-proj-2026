@@ -192,6 +192,50 @@ def paired(a, b, n_boot=4000, seed=0):
             "better": sum(x < 0 for x in diffs)}
 
 
+
+# the twelfth round (v6; pace/v2_data.sh STAGE=evals): every v6 system is _bd, so each is measured against
+# the release's models in the same configuration (mevn1 scored it again), and each change alone
+V6_CFG = "_d95_tidy_bd"
+REL6 = "v2_nl_gq_mc_meter_v4_gq" + V6_CFG          # the release's models (nl_gq_mc + meter_v4_gq)
+V6_METERS = ["meter_v6", "meter_v6_s1", "meter_v6_ne", "meter_v6_large", "meter_v6_large_s1"]
+V6_NLS = ["nl_v6", "nl_v6_large"]
+
+
+def v6(nl, meter, tail=""):
+    return "v2_{}_{}{}{}".format(nl, meter, V6_CFG, tail)
+
+
+V6_PAIRS = []
+for _nl in V6_NLS:
+    V6_PAIRS.append((v6(_nl, "meter_v4_gq"), REL6, "{}: the v6 labeller alone (the release's meter model)".format(_nl)))
+    for _m in V6_METERS:
+        V6_PAIRS.append((v6(_nl, _m), REL6, "{} + {} against the release".format(_nl, _m)))
+        V6_PAIRS.append((v6(_nl, _m), v6(_nl, "meter_v4_gq"), "{}: the meter model {} alone (vs meter_v4_gq)".format(_nl, _m)))
+for _m in ["meter_v4_gq"] + V6_METERS:
+    V6_PAIRS.append((v6("nl_v6_large", _m), v6("nl_v6", _m), "the large labeller against the base one ({})".format(_m)))
+for _nl in V6_NLS:
+    V6_PAIRS += [(v6(_nl, "meter_v6_s1"), v6(_nl, "meter_v6"), "{}: meter_v6's second seed (chance)".format(_nl)),
+                 (v6(_nl, "meter_v6_large_s1"), v6(_nl, "meter_v6_large"), "{}: meter_v6_large's second seed (chance)".format(_nl))]
+V6_BEST = v6("nl_v6_large", "meter_v6_large_s1")   # the lowest MUSTER on both ASAP sets (2026-12-02): picked on test
+V6_PAIRS += [
+    (v6("nl_v6_noaria", "meter_v6_noaria"), v6("nl_v6", "meter_v6"), "v6 without Aria-MIDI's works (both models)"),
+    (v6("nl_v6_noaria", "meter_v6_noaria"), REL6, "v6 without Aria-MIDI's works against the release"),
+    (SEQ, V6_BEST, "seq2seq (best) against v2's best v6 system"),
+    ("beyer_dai", V6_BEST, "Beyer & Dai against v2's best v6 system"),
+    # PM2S's beats (STAGE=pm2s / evals: mpmev), each against the same models on Beat This!'s
+    ("v2_nl_gq_mc_meter_v4_gq_pmhs" + V6_CFG + "_pm_rpm_hos", REL6, "the release's labeller on PM2S + its meter model"),
+    (v6("nl_v6", "meter_v6_pmhs", "_pm_rpm_hos"), v6("nl_v6", "meter_v6"), "nl_v6 on PM2S + meter_v6_pmhs vs Beat This! + meter_v6"),
+    (v6("nl_v6", "meter_v4_gq_pmhs", "_pm_rpm_hos"), v6("nl_v6", "meter_v4_gq"), "nl_v6 on PM2S + meter_v4_gq_pmhs vs Beat This! + meter_v4_gq"),
+    (v6("nl_v6", "meter_v6_pmhs", "_pm_rpm_hos"), V6_BEST, "nl_v6 on PM2S + meter_v6_pmhs vs the best v6 on Beat This!"),
+    # the fine-tuned trackers (pace/v2_btft.sh bteval: _btft / _btftm, each tracker's beats of the recordings)
+    (REL6 + "_btft", REL6, "the release's models on the fine-tuned tracker's beats (the tracker alone)"),
+    (REL6 + "_btftm", REL6, "the release's models on the multi-task fine-tuned tracker's beats"),
+    (v6("nl_v6", "meter_v6_ft", "_btft"), v6("nl_v6", "meter_v6"), "nl_v6: fine-tuned tracker + its meter model vs Beat This! + meter_v6"),
+    (v6("nl_v6", "meter_v6_ftm", "_btftm"), v6("nl_v6", "meter_v6"), "nl_v6: multi-task tracker + its meter model vs Beat This! + meter_v6"),
+    (v6("nl_v6", "meter_v6_ftm", "_btftm"), v6("nl_v6", "meter_v6_ft", "_btft"), "the multi-task tracker against the plain fine-tune"),
+]
+PAIRS += V6_PAIRS
+
 def row(label, a, b, r):
     sure = r["hi"] < 0 or r["lo"] > 0
     d = "{:+.2f}".format(r["mean"])

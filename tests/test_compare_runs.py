@@ -315,6 +315,33 @@ def test_compare_systems():
     assert r["pieces"] == 30 and r["lo"] < r["mean"] < r["hi"], r   # a real interval, not zero-width
 
 
+
+def test_v6_pairs():
+    """The v6 pairs name the systems the v6 jobs write (system_scores.py system_name, --beats-tag): every
+    v6 system of pace/v2_data.sh STAGE=evals, the PM2S ones and the fine-tuned trackers' are compared."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import compare_systems as cs
+    from system_scores import system_name
+    names = {a for a, _, _ in cs.PAIRS} | {b for _, b, _ in cs.PAIRS}
+
+    def sysname(v2, pm=False, tag=""):
+        kw = dict(delete_above=0.95, tidy=True, beat_decode=True)
+        if pm:
+            kw.update(clean_beats="pm2s", real_beats="pm2s")
+        n = system_name(None, "meter", "none", v2, **kw)
+        return n + ("_hos" if pm else "") + ("_bt" + tag if tag else "")
+    want = [sysname("nl_gq_mc+meter_v4_gq"), sysname("nl_v6_noaria+meter_v6_noaria")]
+    for nl in ("nl_v6", "nl_v6_large"):
+        for m in ("meter_v4_gq", "meter_v6", "meter_v6_s1", "meter_v6_ne", "meter_v6_large", "meter_v6_large_s1"):
+            want.append(sysname(nl + "+" + m))
+    want += [sysname("nl_v6+meter_v6_pmhs", pm=True), sysname("nl_v6+meter_v4_gq_pmhs", pm=True),
+             sysname("nl_gq_mc+meter_v4_gq_pmhs", pm=True), sysname("nl_v6+meter_v6_ft", tag="ft"),
+             sysname("nl_v6+meter_v6_ftm", tag="ftm"), sysname("nl_gq_mc+meter_v4_gq", tag="ft"),
+             sysname("nl_gq_mc+meter_v4_gq", tag="ftm")]
+    missing = [w for w in want if w not in names]
+    assert not missing, missing
+    assert cs.REL6 == "v2_nl_gq_mc_meter_v4_gq_d95_tidy_bd" and cs.V6_BEST in names
+
 def test_login_node_python():
     """Runs with the login node's system python3: standard library only, Python 3.6 syntax."""
     for script in ("compare_runs.py", "compare_systems.py"):
