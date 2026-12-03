@@ -334,6 +334,7 @@ def test_v6_pairs():
     for nl in ("nl_v6", "nl_v6_large"):
         for m in ("meter_v4_gq", "meter_v6", "meter_v6_s1", "meter_v6_ne", "meter_v6_large", "meter_v6_large_s1"):
             want.append(sysname(nl + "+" + m))
+    want += [sysname("nl_v6_large+meter_v6_pmhs", pm=True), sysname("nl_v6_large+meter_v4_gq_pmhs", pm=True)]
     want += [sysname("nl_v6+meter_v6_pmhs", pm=True), sysname("nl_v6+meter_v4_gq_pmhs", pm=True),
              sysname("nl_gq_mc+meter_v4_gq_pmhs", pm=True), sysname("nl_v6+meter_v6_ft", tag="ft"),
              sysname("nl_v6+meter_v6_ftm", tag="ftm"), sysname("nl_gq_mc+meter_v4_gq", tag="ft"),

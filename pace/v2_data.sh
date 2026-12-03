@@ -9,7 +9,9 @@
 #   STAGE=extend bash pace/v2_data.sh     # stage 3's meter models early stopping ended too soon: on to
 #                                         # their last step (2-3 jobs), the whole pieces waiting for them
 #   STAGE=evals bash pace/v2_data.sh      # stage 3's whole pieces again, once its models are done: the
-#                                         # labellers' beat decoding tuned first (11-13 jobs)
+#                                         # labellers' beat decoding tuned first (11-14 jobs)
+#   STAGE=pmlarge bash pace/v2_data.sh    # nl_v6_large on PM2S's beats alone (1 job), when STAGE=evals ran
+#                                         # before the large labeller's PM2S systems were in it; mfinal waits
 # AFTER=<Slurm dependency> (e.g. AFTER=afterok:123): every job of the stage that waits for nothing waits for
 # that instead, so a stage can be queued behind the one before it (stage 3 behind stage 2's dtrack); the
 # stage's checks that the earlier stage finished are then left to the jobs.
@@ -111,7 +113,7 @@ COOKIES=${COOKIES:-}
 AFTER=${AFTER:-}
 PM_RUN=${PM_RUN:-pm2s_hos}
 PM_TAG=${PM_TAG:-hos}
-case "$STAGE" in fetch|build|train|pm2s|extend|evals) ;; *) echo "STAGE must be fetch, build, train, pm2s, extend or evals, not $STAGE"; exit 1 ;; esac
+case "$STAGE" in fetch|build|train|pm2s|extend|evals|pmlarge) ;; *) echo "STAGE must be fetch, build, train, pm2s, extend, evals or pmlarge, not $STAGE"; exit 1 ;; esac
 for f in "$PC/metadata.parquet" "$PC/periscope/selection.parquet" data/processed/vocab.json \
          data/processed/meter/train_gangqinpu.pkl data/raw/gangqinpu; do
   [ -e "$f" ] || { echo "no $f: run the earlier rounds first"; exit 1; }
@@ -156,9 +158,12 @@ add_dep() {
 PER_JOB=${PER_JOB:-2}
 V6_RUNS="meter_v6 meter_v6_s1 meter_v6_ne meter_v6_noaria meter_v6_large meter_v6_large_s1"
 V6_GRIDS="meter_v4_gq meter_v6 meter_v6_s1 meter_v6_ne meter_v6_large meter_v6_large_s1"
-PMSPECS="nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"
+# the large labeller on PM2S's beats too (2026-12-02: the large labeller was v6's one clear gain on ASAP, and
+# PM2S's beats the largest gain of all there: -2.1 MUSTER on ASAP real, -4.1 on clean)
+PMSPECS_LARGE="nl_v6_large+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6_large+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm"
+PMSPECS="nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm $PMSPECS_LARGE"
 EVAL_NAMES="meval,mev1,mev2,mev3,mevl1,mevl2,mevl3,mevn1"   # (meval: stage 3's single job until 2026-12-02)
-PMEVAL_NAMES="mpmeval,mpmev1,mpmev2"
+PMEVAL_NAMES="mpmeval,mpmev1,mpmev2,mpmev3,mpmevl1"
 # sys_jobs <name> <env> <dependency ("" = none)> <spec>...: the specs PER_JOB a job (<name>1, <name>2, ...),
 # each on ASAP and Gangqinpu, ",missing" added (a job run again scores only the inputs without a score);
 # the job fails if either fails. SYSJOBS = their ids, ":"-joined
@@ -342,7 +347,7 @@ if [ "$STAGE" = evals ]; then
   ends=$EVALS
   if pm2s_ready && done_run meter_v6_pmhs; then
     # shellcheck disable=SC2086
-    sys_jobs mpmev "$PMENV" "afterany:$bd" $PMSPECS
+    sys_jobs mpmev "$PMENV" "afterany:$bd:$bdl" $PMSPECS
     ends="$ends:$SYSJOBS"
     echo "(those with PM2S's beats)"
   else
@@ -358,6 +363,33 @@ if [ "$STAGE" = evals ]; then
     echo "note: no bteval pending: pace/v2_btft.sh's whole pieces need nl_v6's beat decoding (job $bd) done first"
   fi
   echo "($n jobs) watch: squeue -u \$USER"
+  exit 0
+fi
+
+# nl_v6_large's PM2S systems alone (STAGE=evals ran without them), the pending mfinal waiting for them
+if [ "$STAGE" = pmlarge ]; then
+  ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }
+  q=$(ids mpmevl1)
+  [ -z "$q" ] || { echo "mpmevl1 is queued already (job $q): STAGE=pmlarge ran"; exit 1; }
+  pm2s_ready || { echo "not all of $PM_FILES here"; exit 1; }
+  done_run() { grep -qs '"phase": *"done"' "outputs/runs/$1/status.json"; }   # as pace/v2_jobs.sh
+  for r in nl_v6_large meter_v6_pmhs; do done_run "$r" || { echo "outputs/runs/$r is not done"; exit 1; }; done
+  # its systems are _bd: the large labeller's tuned beat decoding first (STAGE=evals' mbdl)
+  bdl=$(ids mbdl)
+  if [ -z "$bdl" ] && [ ! -f outputs/runs/nl_v6_large/beat_decode.json ]; then
+    echo "no outputs/runs/nl_v6_large/beat_decode.json and no mbdl queued: STAGE=evals first"; exit 1
+  fi
+  # shellcheck disable=SC2086
+  sys_jobs mpmevl "$PMENV" "${bdl:+afterany:$bdl}" $PMSPECS_LARGE
+  echo "(nl_v6_large with PM2S's beats)"
+  fin=$(squeue -h -u "$USER" -n mfinal -t PENDING -o %i | head -1)
+  if [ -n "$fin" ]; then
+    add_dep "$fin" "$SYSJOBS"
+    echo "mfinal (job $fin) now also waits for $SYSJOBS"
+  else
+    echo "note: no mfinal pending: once $SYSJOBS is done, score it (bash pace/bundle_results.sh needs results.json: run mfinal's beyer_dai.py score)"
+  fi
+  echo "($n jobs)"
   exit 0
 fi
 

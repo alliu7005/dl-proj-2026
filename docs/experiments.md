@@ -1921,6 +1921,32 @@ The checkpoints' timer state gave each run's pace: the folds 0.46-0.53 h an epoc
 `bt_ft_full` finished (0.75 h an epoch), `bt_ftm_full` 1.25 h an epoch with four epochs left, so a full run's
 resume has 6.5 h (a 7 h job).
 
+### v6 whole pieces (2026-12-02)
+
+`STAGE=evals` scored the 14 v6 systems (each labeller on each meter model, Beat This!'s beats, `_d95_tidy_bd`)
+and the release's models in the same configuration (`v2_nl_gq_mc_meter_v4_gq_d95_tidy_bd`), all 83 ASAP and 118
+Gangqinpu inputs each, two systems a job in 21-40 min. MUSTER mean error, paired against the release
+(`scripts/compare_systems.py`, 95% bootstrap over pieces):
+
+- The large labeller is the one change ASAP sees: `nl_v6_large` alone (on `meter_v4_gq`) -0.42 on ASAP real
+  and clean, both intervals clear of 0, and large beats base on every meter model there (-0.26 to -0.41). On
+  Gangqinpu it goes the other way: +0.09 to +0.13 on the real recordings (bold for three meter models).
+- `nl_v6` (base) alone is level with the release everywhere (-0.04, -0.06, +0.05, +0.04).
+- The v6 meter models alone move little: `meter_v6` -0.12 on Gangqinpu real (bold), the rest inside their
+  intervals; the note encoder (`_ne`) is the worst on ASAP clean (+0.6). Seeds differ by up to 0.37 on ASAP,
+  as much as most effects there.
+- Best on ASAP, `nl_v6_large + meter_v6_large_s1` (picked on these test sets): -0.81 real, -0.79 clean, but
+  +0.27 on Gangqinpu real (bold). `nl_v6_large + meter_v6` is the only system better somewhere (-0.72 on ASAP
+  clean) and worse nowhere (-0.33, +0.03, +0.01).
+- Without Aria-MIDI's works: level with `nl_v6 + meter_v6` everywhere.
+- Against the others: seq2seq and Beyer & Dai stay ahead of every v6 system on ASAP clean (-2.1, -2.8) and
+  level on ASAP real; v2 stays far ahead on Gangqinpu (+3.3 to +3.9 for them).
+- PM2S's beats dwarf all of it: the release's labeller on the stably retrained PM2S with `meter_v4_gq_pmhs`
+  (round 15) is -2.07 on ASAP real, -4.13 on clean, -0.70 on Gangqinpu's aligned notes (bold) and -0.17 on its
+  recordings, ahead of Beyer & Dai and seq2seq on ASAP too (10.40 / 10.52 against 11.14 / 11.05). The PM2S
+  jobs had only `nl_v6`'s systems, so `nl_v6_large` on PM2S (`STAGE=pmlarge`, and now in `PMSPECS`) was
+  added: the strongest labeller on ASAP with the strongest beats there.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A
