@@ -173,7 +173,9 @@ sys_jobs() {
       case $s in *:*) list="$list $s,missing" ;; *) list="$list $s:missing" ;; esac
     done
     k=$((k + 1))
-    submit "$name$k" "${G[@]}" -c 8 --mem=48G -t 8:00:00 ${dep:+"--dependency=$dep"} \
+    # a v6 _bd system took ~20 min for both test sets (mev*, 2026-12-02: two in 21-40 min): an hour each and
+    # one spare, not 8 h, which held the GPU-minutes cap (MaxGRESRunMinsPerUser) for four jobs
+    submit "$name$k" "${G[@]}" -c 8 --mem=48G -t $((PER_JOB + 1)):00:00 ${dep:+"--dependency=$dep"} \
       --wrap="$env; rc=0; $JOBS systems$list || rc=1; $GQSYS $JOBS systems$list || rc=1; exit \$rc"
     SYSJOBS="${SYSJOBS:+$SYSJOBS:}$ID"
     echo "whole pieces, ASAP and Gangqinpu:$list: job $ID"

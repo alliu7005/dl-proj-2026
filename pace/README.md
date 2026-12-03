@@ -1027,7 +1027,7 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
 - **The whole pieces, two systems a job, each labeller's beat decoding tuned first.** Every v6 system is
   `_bd` (the labeller's tuned beat decoding, as the release), and no v6 labeller had `beat_decode.json`:
   on 2026-12-02 `meval` and `mpmeval` skipped every v6 system and scored the release alone; and 13 systems
-  at 50-75 min each, on ASAP and Gangqinpu, do not fit one 8 h job. Stage 3's `mresume` now tunes the three
+  at 50-75 min each, on ASAP and Gangqinpu, do not fit one 8 h job. (Measured on 2026-12-02: ~20 min a v6 system for both test sets, two to a job in 21-40 min; each job now asks for PER_JOB + 1 hours, not 8, so they do not hold the GPU-minutes cap.) Stage 3's `mresume` now tunes the three
   (`pace/v2_jobs.sh beatdecode`, which leaves a labeller tuned after its `best.pt` alone), and the whole
   pieces go `PER_JOB` (2) systems a job: `mev1`-`3` (`nl_v6` on each v6 meter model and on `meter_v4_gq`),
   `mevl1`-`3` (`nl_v6_large` the same), `mevn1` (`nl_v6_noaria + meter_v6_noaria`, the release),

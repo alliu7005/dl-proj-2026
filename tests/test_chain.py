@@ -132,7 +132,7 @@ def check_specs(jobs: dict, pm2s: bool = True):
         c = jobs[j][1]
         for s in systems:
             assert c.count(f" {s}:tidy,d95,bd,missing") == 2, (j, s)   # ASAP and Gangqinpu
-        assert c.count(":tidy,d95,bd,missing") == 4 and "-t 8:00:00" in c and "--gres=gpu:1" in c, j
+        assert c.count(":tidy,d95,bd,missing") == 4 and "-t 3:00:00" in c and "--gres=gpu:1" in c, j
         assert "|| rc=1" in c and "exit $rc" in c and "--conditions gangqinpu,gangqinpu_real" in c, j
     if pm2s:
         assert jobs["mpmev1"][1].count("nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
