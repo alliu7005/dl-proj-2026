@@ -1430,3 +1430,18 @@ scp -r <gtid>@login-ice.pace.gatech.edu:~/scratch/dl-proj-2026/outputs/runs/sf_b
 
 Skip the `*.pt` files if you only need the logs and metrics (`log.csv`, `eval_pieces_*.json`,
 `musicxml/`). The checkpoints are what goes to Hugging Face.
+
+## H1-H3: the report's hypotheses as controlled tests (any time; 6 jobs)
+
+`pace/hypotheses.sh` trains one 10M model four ways, with the same steps, schedule and two seeds: clean ASAP,
+ASAP + synthetic noise, that + PERiScoPe, and that with corrupted contexts. Each neighbouring pair differs
+in one thing (H1, H3, H2). What decides each verdict was fixed before the runs
+(`scripts/hypotheses_report.py`).
+
+```bash
+git pull && bash pace/hypotheses.sh
+```
+
+`outputs/hypotheses/report.md` after `hreport`. To bring it back:
+`tar czf hypotheses.tgz outputs/hypotheses outputs/runs/hyp_*/{config.json,status.json,log.csv,eval_pieces_best.json}`.
+A job cut off by its time limit: the same command again once nothing of it is queued.

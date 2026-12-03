@@ -32,6 +32,8 @@ BATCH_VARS = (
     "TSP_NOISE",
     # pace/v2_round16b.sh: seconds before a scoring job is stopped with its stack printed
     "HANG",
+    # pace/hypotheses.sh
+    "STEPS", "SEEDS", "TRAIN_ARGS", "EVAL_ARGS",
     # the tests' own stand-ins
     "SUBMITS", "CALLS", "DONE", "QUEUED", "DEP_OF",
 )

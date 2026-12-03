@@ -193,6 +193,10 @@ def main():
     ap.add_argument("--max-notes", type=int, default=1024)
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--no-noise", action="store_true", help="clean inputs only (no synthetic noise, no real transcriptions)")
+    ap.add_argument("--sources", default="all", choices=["all", "asap", "asap+periscope"],
+                    help="training data: all = everything built; asap = ASAP's clean windows only (with the synthetic "
+                         "noise unless --no-noise); asap+periscope = `train` without the real ASAP transcriptions "
+                         "(train_transcribed). The arms of pace/hypotheses.sh")
     ap.add_argument("--noise", default="configs/noise_stats.json")
     ap.add_argument("--aux-metrical", action="store_true",
                     help="auxiliary head predicting each note's downbeat / beat phase (src/metrical.py)")
@@ -300,8 +304,13 @@ def main():
                        "noise_values": bn.to_dict() if bn is not None else None,
                        "dropout": args.beat_dropout, "train_transcribed": real_beat_args["beats"],
                        "val_transcribed": val_real_beats["beats"]}
-    if args.no_noise:
+    if args.sources != "all" and args.gangqinpu_share > 0:
+        raise SystemExit("--sources: not with --gangqinpu-share")
+    if args.no_noise and args.sources == "asap+periscope":
+        raise SystemExit("--no-noise trains on clean ASAP only: not with --sources asap+periscope")
+    if args.no_noise or args.sources == "asap":
         train = ScoreSegmentDataset(str(D / "train"), vocab_path, augment=AugmentConfig(), context_noise=ctx,
+                                    noise=None if args.no_noise else NoiseModel.from_json(args.noise),
                                     **notes_ctx_m, **(beat_args or {}))
         clean_idx = [i for i, m in enumerate(train.store.meta) if m.get("source", "clean") == "clean"]
         w = np.zeros(len(train))
@@ -309,7 +318,7 @@ def main():
         sampler = torch.utils.data.WeightedRandomSampler(torch.as_tensor(w, dtype=torch.double),
                                                          num_samples=len(clean_idx), replacement=True)
         tok_len, note_len = store_lengths(train.store, args.max_notes, args.max_tokens)
-    elif real_ok:
+    elif real_ok and args.sources == "all":
         nm = NoiseModel.from_json(args.noise)
         train = MixedTrainDataset(str(D / "train"), str(D / "train_transcribed"), vocab_path, noise=nm,
                                   augment=AugmentConfig(), real_fraction=0.0, context_noise=ctx, **notes_ctx_m,
@@ -320,7 +329,7 @@ def main():
         c, d = store_lengths(train.real.store, args.max_notes, args.max_tokens)
         tok_len, note_len = np.concatenate([a, c]), np.concatenate([b, d])
     else:
-        print("note: no data/processed/train_transcribed, training on `train` only", flush=True)
+        print("training on `train` only (no data/processed/train_transcribed, or --sources)", flush=True)
         train = ScoreSegmentDataset(str(D / "train"), vocab_path, noise=NoiseModel.from_json(args.noise),
                                     augment=AugmentConfig(), context_noise=ctx, **notes_ctx_m, **(beat_args or {}))
         sampler = train.sampler()
@@ -433,7 +442,8 @@ def main():
         raise SystemExit(f"{run} already has a checkpoint: use --resume, or a different --name")
     # which data this run trained on: runs started before / after the real-transcription splits
     # were built (pace/real_asap.sbatch) are not trained on the same data
-    data = {"train_windows": len(train), "train_transcribed": bool(real_ok and not args.no_noise),
+    data = {"train_windows": len(train), "train_transcribed": bool(real_ok and not args.no_noise and args.sources == "all"),
+            "sources": args.sources, "windows_drawn_from": int((sampler.weights > 0).sum()),
             "val_transcribed": has_split("val_transcribed"), "beats": beat_record,
             "train_periscope": any(m.get("dataset") == "pianocore" for m in
                                    (train.parts[0] if hasattr(train, "parts") else
