@@ -289,7 +289,7 @@ def test_btft_resume():
     assert dep(jobs["ftmrfull"][1]) == "afterany:7438800" and dep(jobs["ftmr2"][1]) == "afterany:7438802"
     assert "bt_ftm_fold3: finished" in r.stdout
     for name, (_, c) in jobs.items():
-        limit, hours = ("5:00:00", "4.5") if name.endswith("full") else ("4:00:00", "3.5")
+        limit, hours = ("7:00:00", "6.5") if name.endswith("full") else ("4:00:00", "3.5")
         assert f"-t {limit}" in c and f"--max-hours {hours}" in c and "--finetune" in c, name
         assert ("--multitask" in c) == name.startswith("ftm"), name
         assert "--kill-on-invalid-dep" not in c, name
@@ -303,9 +303,31 @@ def test_btft_resume():
     assert r.returncode == 0, r.stdout + r.stderr
     assert dep(jobs["ftmr0"][1]) == "afterany:7438801:7438803" and "ftmres (job 7438803) is running" in r.stdout
     assert calls[-1] == "scancel 7438799", calls
-    # twice: refused
-    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": queued + " ftr0=5"})
-    assert r.returncode == 1 and "queued already" in r.stdout and not jobs
+    # one resume queued already: kept, the others queued, btprep waits for all of them
+    calls = []
+    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": queued + " ftr0=5",
+                                             "RUNNING": "ft01 ft23 ftmfull ftm01 ftm23"}, calls)
+    assert r.returncode == 0 and "bt_ft_fold0: its resume is queued already (job 5): kept" in r.stdout
+    assert "ftr0" not in jobs and len(jobs) == 8, list(jobs)
+    new = ":".join(jobs[j][0] for j in jobs)
+    assert calls[0] == f"update JobId=7448960 Dependency=afterany:{new}:5:7448953", calls
+    # all of them queued (a second run): nothing new, btprep left as it is
+    allq = queued + " ftrfull=11 ftr0=12 ftr1=13 ftr2=14 ftr3=15 ftmrfull=16 ftmr0=17 ftmr1=18 ftmr2=19"
+    calls = []
+    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": allq,
+                                             "RUNNING": "ft01 ft23 ftmfull ftm01 ftm23"}, calls)
+    assert r.returncode == 0 and not jobs and "nothing to resume" in r.stdout, r.stdout
+    assert not [c for c in calls if c.startswith("update")], calls
+    # the 2026-12-02 case: the other resumes and btprep (STAGE=use with AFTER) queued, ftmrfull cancelled
+    # to resubmit it with more hours: it alone is queued, and btprep waits for it and the kept ones
+    calls = []
+    rest = "ftr0=12 ftr1=13 ftr2=14 ftr3=15 ftmr0=17 ftmr1=18 ftmr2=19 btprep=30"
+    r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": rest, "RUNNING": "ftr0 ftr1"}, calls)
+    assert r.returncode == 0 and list(jobs) == ["ftrfull", "ftmrfull"], list(jobs)
+    assert "-t 7:00:00" in jobs["ftmrfull"][1] and "--max-hours 6.5" in jobs["ftmrfull"][1]
+    assert dep(jobs["ftmrfull"][1]) is None
+    new = f"{jobs['ftrfull'][0]}:{jobs['ftmrfull'][0]}"   # (bt_ft_full unfinished here; finished on PACE)
+    assert calls == [f"update JobId=30 Dependency=afterany:{new}:12:13:14:15:17:18:19"], calls
     # no btprep queued: told how to queue the use stage
     r, jobs = run("pace/v2_btft.sh", files, {"STAGE": "resume", "QUEUED": "ft01=1"})
     assert r.returncode == 0 and "no btprep pending" in r.stdout and len(jobs) == 9

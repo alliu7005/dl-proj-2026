@@ -55,7 +55,8 @@
 #   ftres       the plain ones not finished: resumed; ftmres: the multi-task ones          their jobs (any)
 # STAGE=resume (2026-12-01: the fine-tunes went at half the expected pace, and ftres gives each run
 # 1.4 h in turn, too little for the folds to reach the recipe's 10 epochs):
-#   ftrfull, ftr0-3 (ftmr...)  each unfinished run resumed, up to 3.5 h (a full one 4.5 h)  the job training it (any)
+#   ftrfull, ftr0-3 (ftmr...)  each unfinished run resumed, up to 3.5 h (a full one 6.5 h)  the job training it (any)
+#   (a run with its resume queued is kept: cancel a pending one and run again to resubmit it alone)
 #   (--max-hours: the job's own hours; until 2026-12-02 Lightning's timer counted the earlier jobs' too)
 #   the pending ftres / ftmres cancelled (two jobs never train one run at once; a running one is waited
 #   for instead), and a pending btprep made to wait for these (and mresume) instead of them
@@ -206,11 +207,9 @@ fi
 
 if [ "$STAGE" = resume ]; then
   pending() { squeue -u "$USER" -h -n "$1" -t PENDING -o %i 2>/dev/null | paste -sd: -; }
-  mine=""
-  for t in ft ftm; do mine="$mine ${t}rfull"; for ((f = 0; f < K; f++)); do mine="$mine ${t}r$f"; done; done
-  # shellcheck disable=SC2086
-  [ -z "$(queued $mine)" ] || { echo "resume jobs are queued already (STAGE=resume ran)"; exit 1; }
-  cancel="" new=""
+  # a run whose resume is queued already is kept (two jobs never train one run at once): run again after
+  # cancelling one pending resume, it queues that one alone (with this script's hours) and btprep waits for it
+  cancel="" new="" kept=""
   for set in bt_ft bt_ftm; do
     tag=${set#bt_}
     res=$(queued "${tag}res")
@@ -222,13 +221,15 @@ if [ "$STAGE" = resume ]; then
       echo "${tag}res (job $res) is running: the jobs below wait for it"
     fi
     for x in full $(for ((f = 0; f < K; f++)); do echo $f; done); do
-      if [ "$x" = full ]; then   # every fold's data: ~0.75 h an epoch, four left on 2026-12-02 (bt_ftm_full)
-        r=${set}_full trainer=${tag}full hours=4.5 limit=5:00:00
+      if [ "$x" = full ]; then   # every fold's data: 0.75 h an epoch (bt_ft_full), 1.25 (bt_ftm_full, four left on 2026-12-02)
+        r=${set}_full trainer=${tag}full hours=6.5 limit=7:00:00
       else
         p=$((x - x % 2))
         r=${set}_fold$x trainer=${tag}$p$((p + 1)) hours=3.5 limit=4:00:00
       fi
       if [ -f "outputs/beat_this/$r/final.ckpt" ]; then echo "$r: finished"; continue; fi
+      q=$(queued "${tag}r$x")
+      if [ -n "$q" ]; then echo "$r: its resume is queued already (job $q): kept"; kept="${kept:+$kept:}$q"; continue; fi
       w=$(queued "$trainer")
       w=${w}${res:+:$res}
       w=${w#:}
@@ -240,14 +241,16 @@ if [ "$STAGE" = resume ]; then
   # btprep first (it waits for ftres / ftmres: cancelled first, it could start before these are done)
   prep=$(pending btprep)
   mres=$(queued mresume)
-  ids=${new}${mres:+:$mres}
+  ids=${new}${kept:+:$kept}${mres:+:$mres}
   ids=${ids#:}
-  if [ -n "$prep" ] && [ -n "$ids" ]; then
+  if [ -z "$new" ]; then
+    echo "nothing to resume: every unfinished run's resume is queued already, or finished"
+  elif [ -n "$prep" ]; then
     ok=$(queued btexport mtests)
     scontrol update JobId="$prep" Dependency="afterany:$ids${ok:+,afterok:$ok}"
     echo "btprep (job $prep) now waits for: afterany:$ids${ok:+,afterok:$ok}"
   elif [ -z "$prep" ]; then
-    echo "note: no btprep pending: once these are done, STAGE=use bash pace/v2_btft.sh (or queue it with AFTER=afterany:$new)"
+    echo "note: no btprep pending: once these are done, STAGE=use bash pace/v2_btft.sh (or queue it with AFTER=afterany:$ids)"
   fi
   # shellcheck disable=SC2086
   [ -z "$cancel" ] || scancel $cancel
