@@ -98,6 +98,30 @@ def test_arms_end_to_end():
                 assert abs(row["a"] - want) < 1e-9, (row, want)
 
 
+def test_long_context_in_a_batch():
+    """Chained decoding: a looping model's context can pass the position table. That window must not stop the
+    evaluation, and the other windows of its batch must be decoded as they are alone."""
+    import torch
+
+    from src.scoreformer import build_model
+    torch.manual_seed(0)
+    n_vocab, limit, budget = 50, 64, 40
+    m = build_model("score2seq", dict(vocab_size=n_vocab, d_model=32, enc_layers=1, dec_layers=1, ff=64, n_heads=2,
+                                      dropout=0.0, max_tokens=limit, max_notes=32)).eval()
+    notes = torch.randn(1, 6, 8)
+    notes[..., 0] = torch.randint(40, 80, (1, 6)).float()
+    mask = torch.ones(1, 6, dtype=torch.bool)
+    short = torch.randint(5, n_vocab, (4,))
+    eos = n_vocab + 1                                     # never produced: every output runs to its budget
+    alone = list(m.generate(notes, mask, [short], eos, max_new=budget)[0])
+    assert len(alone) == budget
+    for n_long in (limit - 4, limit, limit + 30):         # nearly full, full, past the table
+        both = m.generate(notes.repeat(2, 1, 1), mask.repeat(2, 1), [short, torch.randint(5, n_vocab, (n_long,))],
+                          eos, max_new=budget)
+        assert list(both[0]) == alone, (n_long, len(both[0]))
+    assert len(m.generate(notes, mask, [torch.randint(5, n_vocab, (limit + 30,))], eos, max_new=budget)[0]) == 16
+
+
 def test_statistics():
     from scripts.hypotheses_report import compare, verdict, window_counts
     gt = ["bar", "ts_4/4", "pos_0", "p_60", "d_1", "pos_1", "p_62", "d_1"]

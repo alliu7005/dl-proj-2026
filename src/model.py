@@ -190,7 +190,9 @@ class Score2Seq(nn.Module):
         for b, p in enumerate(prefix):
             seq[b, Lp - len(p):] = p.to(dev)
             valid[b, Lp - len(p):] = True
-        pos = (valid.long().cumsum(1) - 1).clamp(min=0)
+        # a context past the position table (chained decoding after a loop without a bar line) shares the last
+        # position, as generated tokens past it do below
+        pos = (valid.long().cumsum(1) - 1).clamp(min=0, max=self.cfg.max_tokens - 1)
         # prefix pass: causal & key valid; a padded query attends to itself (avoids empty rows)
         causal = torch.ones(Lp, Lp, dtype=torch.bool, device=dev).tril()
         m = causal[None] & valid[:, None, :]
@@ -201,7 +203,9 @@ class Score2Seq(nn.Module):
             h, c = layer(h, kv, mm, self_mask=m[:, None])
             caches.append(c)
         logits = self.head(self.out_norm(h[:, -1]))
-        max_new = min(max_new, self.cfg.max_tokens - int(valid.sum(1).max()))
+        # the room the SHORTEST prefix leaves: with the longest, one runaway context cut every other window of its
+        # batch short. Callers cut each output to its own budget (src/decoding.py max_new_tokens, at least 16)
+        max_new = min(max_new, max(16, self.cfg.max_tokens - int(valid.sum(1).min())))
         out = torch.zeros(B, max_new, dtype=torch.long, device=dev)
         lp = torch.zeros(B, max_new, dtype=torch.float32, device=dev) if return_logp else None
         done = torch.zeros(B, dtype=torch.bool, device=dev)
