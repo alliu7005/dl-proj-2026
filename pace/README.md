@@ -987,6 +987,7 @@ STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces 
 STAGE=pm2s bash pace/v2_data.sh       # the PM2S arm alone (4 jobs), if stage 3 went in without it
 STAGE=extend bash pace/v2_data.sh     # the meter models early stopping ended too soon: on to their last step (2-3 jobs)
 STAGE=evals bash pace/v2_data.sh      # the whole pieces again, the labellers' beat decoding tuned first (11-13 jobs)
+STAGE=pmlarge bash pace/v2_data.sh    # nl_v6_large on PM2S's beats (1 job), when STAGE=evals ran without it; mfinal waits for it
 bash pace/bundle_results.sh > r.tgz   # the scores, paired comparisons, meter evaluations, fine-tune status, queue: one .tgz
 COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
 ```

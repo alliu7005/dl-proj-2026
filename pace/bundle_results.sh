@@ -36,4 +36,4 @@ for f in outputs/pace_status.txt \
   [ -f "$f" ] && files+=("$f")
 done
 echo "bundling ${#files[@]} files" >&2
-tar czf - "${files[@]}"
+tar czhf - "${files[@]}"   # h: a symlinked run (meter_v3_tp -> ...) as its files (Windows tar cannot make links)

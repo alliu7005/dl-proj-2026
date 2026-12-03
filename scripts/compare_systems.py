@@ -216,6 +216,7 @@ for _m in ["meter_v4_gq"] + V6_METERS:
 for _nl in V6_NLS:
     V6_PAIRS += [(v6(_nl, "meter_v6_s1"), v6(_nl, "meter_v6"), "{}: meter_v6's second seed (chance)".format(_nl)),
                  (v6(_nl, "meter_v6_large_s1"), v6(_nl, "meter_v6_large"), "{}: meter_v6_large's second seed (chance)".format(_nl))]
+REL6_PM = "v2_nl_gq_mc_meter_v4_gq_pmhs" + V6_CFG + "_pm_rpm_hos"   # the release's models on PM2S (round 15)
 V6_BEST = v6("nl_v6_large", "meter_v6_large_s1")   # the lowest MUSTER on both ASAP sets (2026-12-02): picked on test
 V6_PAIRS += [
     (v6("nl_v6_noaria", "meter_v6_noaria"), v6("nl_v6", "meter_v6"), "v6 without Aria-MIDI's works (both models)"),
@@ -223,10 +224,25 @@ V6_PAIRS += [
     (SEQ, V6_BEST, "seq2seq (best) against v2's best v6 system"),
     ("beyer_dai", V6_BEST, "Beyer & Dai against v2's best v6 system"),
     # PM2S's beats (STAGE=pm2s / evals: mpmev), each against the same models on Beat This!'s
-    ("v2_nl_gq_mc_meter_v4_gq_pmhs" + V6_CFG + "_pm_rpm_hos", REL6, "the release's labeller on PM2S + its meter model"),
+    (REL6_PM, REL6, "the release's labeller on PM2S + its meter model"),
     (v6("nl_v6", "meter_v6_pmhs", "_pm_rpm_hos"), v6("nl_v6", "meter_v6"), "nl_v6 on PM2S + meter_v6_pmhs vs Beat This! + meter_v6"),
     (v6("nl_v6", "meter_v4_gq_pmhs", "_pm_rpm_hos"), v6("nl_v6", "meter_v4_gq"), "nl_v6 on PM2S + meter_v4_gq_pmhs vs Beat This! + meter_v4_gq"),
     (v6("nl_v6", "meter_v6_pmhs", "_pm_rpm_hos"), V6_BEST, "nl_v6 on PM2S + meter_v6_pmhs vs the best v6 on Beat This!"),
+    (v6("nl_v6", "meter_v4_gq_pmhs", "_pm_rpm_hos"), REL6_PM, "on PM2S: the v6 labeller alone (vs the release's)"),
+    (v6("nl_v6_large", "meter_v4_gq_pmhs", "_pm_rpm_hos"), REL6_PM, "on PM2S: the large v6 labeller alone (vs the release's)"),
+    (v6("nl_v6_large", "meter_v4_gq_pmhs", "_pm_rpm_hos"), v6("nl_v6", "meter_v4_gq_pmhs", "_pm_rpm_hos"),
+     "on PM2S: the large labeller against the base one (meter_v4_gq_pmhs)"),
+    (v6("nl_v6_large", "meter_v6_pmhs", "_pm_rpm_hos"), v6("nl_v6", "meter_v6_pmhs", "_pm_rpm_hos"),
+     "on PM2S: the large labeller against the base one (meter_v6_pmhs)"),
+    (v6("nl_v6_large", "meter_v6_pmhs", "_pm_rpm_hos"), v6("nl_v6_large", "meter_v4_gq_pmhs", "_pm_rpm_hos"),
+     "on PM2S, nl_v6_large: meter_v6_pmhs vs meter_v4_gq_pmhs"),
+    (v6("nl_v6_large", "meter_v6_pmhs", "_pm_rpm_hos"), v6("nl_v6_large", "meter_v6"),
+     "nl_v6_large on PM2S + meter_v6_pmhs vs Beat This! + meter_v6"),
+    (v6("nl_v6_large", "meter_v4_gq_pmhs", "_pm_rpm_hos"), REL6, "nl_v6_large on PM2S + meter_v4_gq_pmhs against the release"),
+    (SEQ, v6("nl_v6_large", "meter_v4_gq_pmhs", "_pm_rpm_hos"), "seq2seq (best) against nl_v6_large on PM2S"),
+    ("beyer_dai", v6("nl_v6_large", "meter_v4_gq_pmhs", "_pm_rpm_hos"), "Beyer & Dai against nl_v6_large on PM2S"),
+    (SEQ, REL6_PM, "seq2seq (best) against the release's labeller on PM2S"),
+    ("beyer_dai", REL6_PM, "Beyer & Dai against the release's labeller on PM2S"),
     # the fine-tuned trackers (pace/v2_btft.sh bteval: _btft / _btftm, each tracker's beats of the recordings)
     (REL6 + "_btft", REL6, "the release's models on the fine-tuned tracker's beats (the tracker alone)"),
     (REL6 + "_btftm", REL6, "the release's models on the multi-task fine-tuned tracker's beats"),

@@ -85,7 +85,7 @@ def test_data_train_after():
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "train", "AFTER": "afterok:9001"})
     assert r.returncode == 0, r.stdout + r.stderr
     assert list(jobs) == ["mtests", "mnl", "mnll", "mmeter", "mmeterl", "mresume"] + EVALS + \
-        ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mfinal"], list(jobs)
+        ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mpmev3", "mfinal"], list(jobs)
     i = {k: v[0] for k, v in jobs.items()}
     assert dep(jobs["mtests"][1]) == "afterok:9001" and "--kill-on-invalid-dep=yes" in jobs["mtests"][1]
     for j in ("mnl", "mnll", "mmeter", "mmeterl", "mpmtrack"):
@@ -100,14 +100,14 @@ def test_data_train_after():
     for j in EVALS:
         assert dep(jobs[j][1]) == f"afterany:{i['mresume']}{g}", j
     assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']}{g}"
-    for j in ("mpmev1", "mpmev2"):
+    for j in ("mpmev1", "mpmev2", "mpmev3"):
         assert dep(jobs[j][1]) == f"afterany:{i['mpmres']}:{i['mresume']}{g}", j
-    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(i[j] for j in EVALS + ["mpmev1", "mpmev2"]) + g
+    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(i[j] for j in EVALS + ["mpmev1", "mpmev2", "mpmev3"]) + g
     check_specs(jobs)
     for j in jobs:
         assert "--kill-on-invalid-dep=yes" in jobs[j][1], j
     assert sum("9001" in c for _, c in jobs.values()) == 1
-    for j in ("mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2"):
+    for j in ("mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mpmev3"):
         c = jobs[j][1]
         assert "outputs/runs/pm2s_hos/best.pt" in c and "PM2S_TAG=hos" in c, j
     assert "track_meter_data.py --trackers pm2s" in jobs["mpmtrack"][1]
@@ -138,6 +138,8 @@ def check_specs(jobs: dict, pm2s: bool = True):
         assert jobs["mpmev1"][1].count("nl_v6+meter_v6_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
         assert jobs["mpmev1"][1].count("nl_v6+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
         assert jobs["mpmev2"][1].count("nl_gq_mc+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
+        assert jobs["mpmev2"][1].count("nl_v6_large+meter_v6_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
+        assert jobs["mpmev3"][1].count("nl_v6_large+meter_v4_gq_pmhs:tidy,d95,bd,pm,rpm,missing") == 2
 
 
 def test_data_train_without_pm2s_or_after():
@@ -170,16 +172,16 @@ def test_data_pm2s_joins_queue():
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES, {"STAGE": "pm2s", "QUEUED": STAGE3,
                                                                "DEP_OF": "7418939"}, calls)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2"], list(jobs)
+    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mpmev3"], list(jobs)
     i = {k: v[0] for k, v in jobs.items()}
     assert dep(jobs["mpmtrack"][1]) == "afterok:7418933" and "--kill-on-invalid-dep=yes" in jobs["mpmtrack"][1]
     assert dep(jobs["mpm"][1]) == f"afterok:{i['mpmtrack']}"
     assert dep(jobs["mpmres"][1]) == f"afterany:{i['mpm']},afterok:7418933"
-    for j in ("mpmev1", "mpmev2"):
+    for j in ("mpmev1", "mpmev2", "mpmev3"):
         assert dep(jobs[j][1]) == f"afterany:{i['mpmres']}:7418938,afterok:7418933", j
     for j in jobs:
         assert "outputs/runs/pm2s_hos/best.pt" in jobs[j][1] and "PM2S_TAG=hos" in jobs[j][1], j
-    assert f"update JobId=7418940 Dependency=afterany:7418939,afterany:{i['mpmev1']}:{i['mpmev2']}" in calls, calls
+    assert f"update JobId=7418940 Dependency=afterany:7418939,afterany:{i['mpmev1']}:{i['mpmev2']}:{i['mpmev3']}" in calls, calls
     assert "mfinal (job 7418940) now also waits for" in r.stdout
 
 
@@ -194,10 +196,10 @@ def test_data_pm2s_after_stage3():
     r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES + [done, "data/processed_pre_v6/x"],
                   {"STAGE": "pm2s"}, calls)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mfinal"], list(jobs)
+    assert list(jobs) == ["mpmtrack", "mpm", "mpmres", "mpmev1", "mpmev2", "mpmev3", "mfinal"], list(jobs)
     assert dep(jobs["mpmtrack"][1]) is None and not calls
-    assert dep(jobs["mpmev1"][1]) == dep(jobs["mpmev2"][1]) == f"afterany:{jobs['mpmres'][0]}"
-    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['mpmev1'][0]}:{jobs['mpmev2'][0]}"
+    assert dep(jobs["mpmev1"][1]) == dep(jobs["mpmev2"][1]) == dep(jobs["mpmev3"][1]) == f"afterany:{jobs['mpmres'][0]}"
+    assert dep(jobs["mfinal"][1]) == f"afterany:{jobs['mpmev1'][0]}:{jobs['mpmev2'][0]}:{jobs['mpmev3'][0]}"
     assert "beyer_dai.py score" in jobs["mfinal"][1]
     base = DATA_FILES + [done, "data/processed_pre_v6/x"]
     r, jobs = run("pace/v2_data.sh", base + PM2S_FILES[:2], {"STAGE": "pm2s"})
@@ -402,18 +404,20 @@ def test_data_evals():
     calls = []
     r, jobs = run("pace/v2_data.sh", files, {"STAGE": "evals", "QUEUED": "btprep=7 bteval=8", "DEP_OF": "7"}, calls)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list(jobs) == ["mbd", "mbdl", "mbdn"] + EVALS + ["mpmev1", "mpmev2", "mfinal"], list(jobs)
+    assert list(jobs) == ["mbd", "mbdl", "mbdn"] + EVALS + ["mpmev1", "mpmev2", "mpmev3", "mfinal"], list(jobs)
     i = {k: v[0] for k, v in jobs.items()}
     for j, nl in (("mbd", "nl_v6"), ("mbdl", "nl_v6_large"), ("mbdn", "nl_v6_noaria")):
         c = jobs[j][1]
         assert dep(c) is None and f"PUBLISH=0 bash pace/v2_jobs.sh beatdecode {nl}" in c and c.endswith(nl), j
         assert "--gres=gpu:1" in c, j
-    for j in ("mev1", "mev2", "mev3", "mpmev1", "mpmev2"):
+    for j in ("mev1", "mev2", "mev3"):
         assert dep(jobs[j][1]) == f"afterany:{i['mbd']}", j
+    for j in ("mpmev1", "mpmev2", "mpmev3"):   # nl_v6_large's PM2S systems among them: its decoding too
+        assert dep(jobs[j][1]) == f"afterany:{i['mbd']}:{i['mbdl']}", j
     for j in ("mevl1", "mevl2", "mevl3"):
         assert dep(jobs[j][1]) == f"afterany:{i['mbdl']}", j
     assert dep(jobs["mevn1"][1]) == f"afterany:{i['mbdn']}"
-    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(i[j] for j in EVALS + ["mpmev1", "mpmev2"])
+    assert dep(jobs["mfinal"][1]) == "afterany:" + ":".join(i[j] for j in EVALS + ["mpmev1", "mpmev2", "mpmev3"])
     assert "beyer_dai.py score" in jobs["mfinal"][1]
     for name, (_, c) in jobs.items():
         assert "--kill-on-invalid-dep" not in c, name
@@ -435,6 +439,39 @@ def test_data_evals():
     r, jobs = run("pace/v2_data.sh", DATA_FILES + V6_DONE[1:], {"STAGE": "evals"})
     assert r.returncode == 1 and "outputs/runs/nl_v6 is not done" in r.stdout and not jobs
 
+
+
+def test_data_pmlarge():
+    """STAGE=pmlarge as on 2026-12-02 (STAGE=evals' PM2S jobs had nl_v6's systems alone): nl_v6_large's two
+    PM2S systems in one job, with pm2s_hos, after a queued mbdl or none once its beat_decode.json is there; the
+    pending mfinal made to wait for it. Refused a second time, without the PM2S files, a model not done, or
+    neither the decoding nor mbdl."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    bdj = "outputs/runs/nl_v6_large/beat_decode.json"
+    files = DATA_FILES + PM2S_FILES + V6_DONE + [PMHS_DONE, bdj]
+    calls = []
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "pmlarge", "QUEUED": "mfinal=9", "DEP_OF": "7"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["mpmevl1"], list(jobs)
+    i, c = jobs["mpmevl1"]
+    assert dep(c) is None and "-t 3:00:00" in c and "outputs/runs/pm2s_hos/best.pt" in c and "PM2S_TAG=hos" in c
+    for spec in ("nl_v6_large+meter_v6_pmhs", "nl_v6_large+meter_v4_gq_pmhs"):
+        assert c.count(spec + ":tidy,d95,bd,pm,rpm,missing") == 2, spec   # ASAP and Gangqinpu
+    assert calls == ["show job 9", f"update JobId=9 Dependency=afterany:7,afterany:{i}"], calls
+    # mbdl still queued, no decoding yet: after it; no mfinal pending: a note
+    r, jobs = run("pace/v2_data.sh", files[:-1], {"STAGE": "pmlarge", "QUEUED": "mbdl=5"})
+    assert r.returncode == 0 and dep(jobs["mpmevl1"][1]) == "afterany:5" and "no mfinal pending" in r.stdout
+    # refused
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "pmlarge", "QUEUED": "mpmevl1=5"})
+    assert r.returncode == 1 and "queued already" in r.stdout and not jobs
+    r, jobs = run("pace/v2_data.sh", files[:-1], {"STAGE": "pmlarge"})
+    assert r.returncode == 1 and "STAGE=evals first" in r.stdout and not jobs
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES[:2] + V6_DONE + [PMHS_DONE, bdj], {"STAGE": "pmlarge"})
+    assert r.returncode == 1 and not jobs
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + PM2S_FILES + V6_DONE + [bdj], {"STAGE": "pmlarge"})
+    assert r.returncode == 1 and "meter_v6_pmhs is not done" in r.stdout and not jobs
 
 def run_jobs(task: list, runs: dict, eval_newer: tuple = (), newer: dict | None = None,
              publish: str = "0", eval_older: tuple = ()) -> tuple[subprocess.CompletedProcess, list]:
