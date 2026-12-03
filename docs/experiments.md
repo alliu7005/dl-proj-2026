@@ -1947,6 +1947,39 @@ Gangqinpu inputs each, two systems a job in 21-40 min. MUSTER mean error, paired
   jobs had only `nl_v6`'s systems, so `nl_v6_large` on PM2S (`STAGE=pmlarge`, and now in `PMSPECS`) was
   added: the strongest labeller on ASAP with the strongest beats there.
 
+### v6 on PM2S's beats (2026-12-03)
+
+`mpmev1-2` (`nl_v6`) and `mpmevl1` (`STAGE=pmlarge`, `nl_v6_large`) scored the v6 labellers on the stably
+retrained PM2S's beats (`pm2s_hos`, both conditions, `_d95_tidy_bd_pm_rpm_hos`) with `meter_v4_gq_pmhs`
+(round 9) and `meter_v6_pmhs`; `mfinal` scored them (12 min). MUSTER mean error (ASAP real / clean,
+Gangqinpu recordings / aligned notes):
+
+| system | ASAP real | ASAP clean | GQ recordings | GQ aligned |
+|---|---|---|---|---|
+| release, Beat This! (`nl_gq_mc + meter_v4_gq`) | 12.47 | 14.65 | 3.93 | 4.41 |
+| `nl_gq_mc + meter_v4_gq_pmhs` (round 15) | 10.40 | 10.52 | 3.76 | 3.71 |
+| `nl_v6 + meter_v4_gq_pmhs` | 10.12 | 10.39 | 3.76 | 3.62 |
+| `nl_v6 + meter_v6_pmhs` | 10.88 | 11.47 | 3.78 | 3.65 |
+| `nl_v6_large + meter_v4_gq_pmhs` | 10.13 | 10.20 | 3.92 | 3.79 |
+| `nl_v6_large + meter_v6_pmhs` | 10.80 | 11.34 | 3.91 | 3.75 |
+| Beyer & Dai | 11.14 | 11.05 | 8.07 | 7.65 |
+| best seq2seq | 10.65 | 11.74 | 7.69 | 7.64 |
+
+Paired (`scripts/compare_systems.py`, 95% bootstrap over pieces; * = interval clear of 0):
+
+- On PM2S, `nl_v6` against the release's labeller (both `meter_v4_gq_pmhs`): -0.27*, -0.13, -0.00, -0.08:
+  better on ASAP real, worse nowhere.
+- `nl_v6_large` against it: -0.27*, -0.32*, +0.16*, +0.09; against `nl_v6`: +0.00, -0.19, +0.16*, +0.17*.
+  The large labeller's ASAP gain on Beat This!'s beats (-0.42) mostly goes on PM2S's; its Gangqinpu cost stays.
+- `meter_v6_pmhs` against `meter_v4_gq_pmhs` (with `nl_v6_large`): +0.67, +1.14*, -0.01, -0.05: the v6
+  data does not help the PM2S meter model.
+- `nl_v6_large + meter_v4_gq_pmhs` on PM2S against the release: -2.35*, -4.45*, -0.01, -0.61*.
+- Seq2seq against it: +0.52, +1.54*, +3.77*, +3.84*; Beyer & Dai: +1.01, +0.85, +4.14*, +3.85*.
+
+Release candidate: `nl_v6 + meter_v4_gq_pmhs` on `pm2s_hos`'s beats (picked on these test sets). The demo
+tracks with Beat This! and `scripts/publish_model.py` refuses meter models trained for PM2S's beats, so
+shipping it needs the demo on `--beats pm2s` with `pm2s_hos`'s weights.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A
