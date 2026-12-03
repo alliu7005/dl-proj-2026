@@ -48,7 +48,7 @@ from scripts.train import TokenBudgetBatches, TruncatingCollate, lower_priority,
 from scripts.train_model import learning_rate  # noqa: E402
 from src.dataset import AugmentConfig, MixedTrainDataset, ScoreSegmentDataset, ShareMixDataset  # noqa: E402
 from src.eval.metrics import Accumulator  # noqa: E402
-from src.labeller import PRESETS, build_labeller, head_counts, labeller_loss, predict_windows  # noqa: E402
+from src.labeller import PRESETS, build_labeller, head_counts, labeller_loss, predict_windows, successor_loss  # noqa: E402
 from src.notelabels import GridNoise, score_notes  # noqa: E402
 from src.preprocessing.noise import NoiseModel  # noqa: E402
 from src.preprocessing.vocab import pin_vocab  # noqa: E402
@@ -146,6 +146,9 @@ def main(argv=None):
     ap.add_argument("--max-notes", type=int, default=1024)
     ap.add_argument("--context-before", type=int, default=64)
     ap.add_argument("--context-after", type=int, default=32)
+    ap.add_argument("--successor", action="store_true",
+                    help="successor attention (src/labeller.py): each note also points at the note its written length "
+                         "reaches; scripts/tune_successor.py tunes how much decoding trusts it")
     ap.add_argument("--rope", default="time", choices=["time", "time_pitch", "time_pitch_grid"],
                     help="what attention measures distance in (src/labeller.py): seconds; and semitones (after DuET, "
                          "arXiv 2610.21467); and the note's place in the metrical grid")
@@ -257,6 +260,8 @@ def main(argv=None):
     first = train[0] if not hasattr(train, "synthetic") else train.synthetic[0]
     cfg = dict(n_sub=space.n_sub, n_dur=space.n_dur, n_features=int(first["notes"].shape[1]), dropout=args.dropout,
                max_notes=args.max_notes, **ctx, **PRESETS[args.size])
+    if args.successor:
+        cfg["successor"] = True
     if args.rope != "time":   # only then: earlier runs' configs stay as they are
         cfg["rope"] = args.rope
     stats = data / "feature_stats.json"
@@ -377,6 +382,9 @@ def main(argv=None):
                 with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
                     out = model(b["notes"], b["note_mask"])
                 loss, parts = labeller_loss(out, b["labels"], b["flags"])
+                if "succ" in out:   # in training only: the validation loss stays comparable with other labellers'
+                    sl = successor_loss(out["succ"], b["score_on"], b["score_end"], b["labels"][..., 5])
+                    loss, parts = loss + sl, {**parts, "succ": float(sl.detach())}
                 loss.backward()
                 for g in opt.param_groups:
                     g["lr"] = lr_at(step)

@@ -655,7 +655,7 @@ class ScoreSegmentDataset(Dataset):
             feats = np.concatenate([feats, beat_features(notes[:, 1], bt, bd)], axis=1)
         extra = {}
         if nl is not None:
-            from .notelabels import IGNORE, contradicted, grid_features, score_notes, targets
+            from .notelabels import IGNORE, contradicted, grid_features, score_notes, targets, written_spans
             contra = None
             if self.grid_override is not None and i in self.grid_override:
                 g_t, g_q, win = self.grid_override[i]
@@ -674,7 +674,11 @@ class ScoreSegmentDataset(Dataset):
             tg, fl = targets(nl, bar_est, self.label_space)
             if contra is not None:          # the performance contradicts the written split: not learned
                 tg[contra > 0, 2:5] = IGNORE
+            s_on, s_end = written_spans(nl, win)
+            if contra is not None:
+                s_end[contra > 0] = -1
             extra = {"labels": torch.from_numpy(tg), "flags": torch.from_numpy(fl),
+                     "score_on": torch.from_numpy(s_on), "score_end": torch.from_numpy(s_end),
                      "bar_est": torch.from_numpy(bar_est.astype(np.int64)),
                      "pos_est": torch.from_numpy(pos_est.astype(np.float32))}
             if contra is not None:
@@ -716,7 +720,8 @@ def collate(batch, pad_id: int = 0):
             for k, b in enumerate(batch):
                 lab[k, : len(b[key])] = b[key]
             out[key] = lab
-    for key, fill in (("labels", -1), ("flags", -1), ("bar_est", 0), ("pos_est", 0.0)):  # note labeller
+    for key, fill in (("labels", -1), ("flags", -1), ("bar_est", 0), ("pos_est", 0.0),
+                      ("score_on", -1.0), ("score_end", -1.0)):  # note labeller
         if key in batch[0]:
             shape = (B, n) + tuple(batch[0][key].shape[1:])
             t_ = torch.full(shape, fill, dtype=batch[0][key].dtype)

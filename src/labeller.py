@@ -16,16 +16,18 @@ flags. ``placed_notes`` turns the predictions back into notes the renderer write
 """
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .notelabels import FOURIER_PERIODS, N_FLAGS, N_GRID_FEATURES, N_POS, Placed, unflag
-from .scoreformer import EncoderLayer, NoteEmbedding, ScoreformerConfig, rope_angles
+from .notelabels import FOURIER_PERIODS, N_FLAGS, N_GRID_FEATURES, N_POS, Placed, bar_starts, unflag
+from .scoreformer import EncoderLayer, NoteEmbedding, ScoreformerConfig, rope, rope_angles
 
 PRESETS = {
     "small": dict(d_model=256, n_heads=4, enc_layers=4, ff=1024),
@@ -55,6 +57,7 @@ class LabellerConfig:
     context_before: int = 0
     context_after: int = 0
     rope: str = "time"         # what the rotary attention measures distance in: time, time_pitch, time_pitch_grid (below)
+    successor: bool = False    # successor attention: each note points at the note its written length reaches
     n_pos: int = N_POS
     n_staff: int = N_STAFF
     n_flags: int = N_FLAGS
@@ -94,6 +97,10 @@ class NoteLabeller(nn.Module):
         self.norm = nn.LayerNorm(c.d_model)
         self.sizes = c.heads()
         self.head = nn.Linear(c.d_model, sum(n for _, n in self.sizes))
+        if c.successor:
+            self.succ_q, self.succ_k = nn.Linear(c.d_model, c.d_model), nn.Linear(c.d_model, c.d_model)
+            self.succ_none = nn.Linear(c.d_model, 1)
+        self.succ_weight = 1.0   # how much decoding trusts it (scripts/tune_successor.py -> succ.json)
         dh = c.d_model // c.n_heads
         if c.rope not in ("time", "time_pitch", "time_pitch_grid"):
             raise ValueError(f"rope {c.rope!r}")
@@ -140,13 +147,30 @@ class NoteLabeller(nn.Module):
         mask = note_mask[:, None, None, :]
         for layer in self.enc:
             h = layer(h, cos, sin, mask)
-        out = self.head(self.norm(h))
+        h = self.norm(h)
+        out = self.head(h)
         res, k = {}, 0
         for name, n in self.sizes:
             res[name] = out[..., k:k + n]
             k += n
         res["keep"] = res["keep"][..., 0]
+        if self.cfg.successor:
+            res["succ"] = self._successors(h, onset, note_mask, cos, sin)
         return res
+
+    def _successors(self, h, onset, note_mask, cos, sin):
+        """[B, N, N + 1] logits: which note each note's written length reaches (its "successor": the next note of its
+        voice, when lengths fill their voice), or none of them (last column). One attention layer whose weights are
+        the output: the same rotary distances as the encoder's, over the notes played later."""
+        B, N, D = h.shape
+        H = self.cfg.n_heads
+        q, k = (rope(f(h).view(B, N, H, D // H).transpose(1, 2), cos, sin) for f in (self.succ_q, self.succ_k))
+        none = self.succ_none(h)
+        with torch.autocast(h.device.type, enabled=False):
+            s = (q.float() @ k.float().transpose(-1, -2)).sum(1) / math.sqrt(D)
+            # only notes played later (a chord's notes may come up to 0.1 s apart), never itself
+            ok = note_mask[:, None] & (onset[:, None] > onset[..., None] - 0.1) & ~torch.eye(N, dtype=torch.bool, device=h.device)
+            return torch.cat([s.masked_fill(~ok, -1e4), none.float()], -1)
 
 
 def labeller_loss(out: dict, labels: torch.Tensor, flags: torch.Tensor) -> tuple[torch.Tensor, dict]:
@@ -164,6 +188,59 @@ def labeller_loss(out: dict, labels: torch.Tensor, flags: torch.Tensor) -> tuple
     parts["flags"] = (F.binary_cross_entropy_with_logits(out["flags"][m].float(), flags[m].float())
                       if m.any() else zero)
     return sum(parts.values()), {k: float(v.detach()) for k, v in parts.items()}
+
+
+def successor_loss(succ: torch.Tensor, on: torch.Tensor, end: torch.Tensor, staff: torch.Tensor) -> torch.Tensor:
+    """Cross-entropy of successor attention. ``on`` / ``end`` [B, N]: where each note is written to start and end
+    (src/notelabels.py written_spans, -1 = unknown). Right: any note that starts where this one ends, those of its
+    own staff if there are any; "none" where no note does though the window goes on. A note that ends past the
+    window's last labelled note has nothing to learn."""
+    succ = succ.float()
+    has, known = end >= 0, on >= 0
+    eq = ((on[:, None] - end[..., None]).abs() < 1e-3) & known[:, None] & has[..., None] & (succ[..., :-1] > -5e3)
+    same = eq & (staff[:, None] == staff[..., None])
+    pos = torch.where(same.any(-1, keepdim=True), same, eq)
+    found = pos.any(-1)
+    none = has & ~found & (end < on.amax(1, keepdim=True) - 1e-3)
+    use = found | none
+    if not use.any():
+        return succ.sum() * 0.0
+    right = torch.cat([pos, none[..., None]], -1)[use]
+    lg = succ[use]
+    return (torch.logsumexp(lg, -1) - torch.logsumexp(lg.masked_fill(~right, -1e4), -1)).mean()
+
+
+def item_bar_starts(notes: torch.Tensor, bar_est: np.ndarray) -> np.ndarray:
+    """bar_starts of an item's bars, from its grid features (the bar lengths) and bar estimates; two bars more than
+    its notes reach (bar corrections)."""
+    g = notes[:, -N_GRID_FEATURES:].float().cpu().numpy()
+    n = len(g)
+    ok = (g[:, -1] > 0.5) & (np.asarray(bar_est[:n]) >= 0)
+    return bar_starts({int(b): float(x) * 4 for b, x in zip(np.asarray(bar_est[:n])[ok], g[ok, -4])},
+                      max(int(np.max(bar_est[:n], initial=0)), 0) + 2)
+
+
+def successor_lengths(succ: np.ndarray, dur_logits: np.ndarray, start: np.ndarray, use: np.ndarray, durs: np.ndarray,
+                      weight: float) -> np.ndarray:
+    """Each used note's length class from the length head and successor attention together. ``succ`` [N, N + 1]
+    logits, ``dur_logits`` [N, n_dur], ``start`` [N] quarters (the notes as placed), ``use``: the notes written,
+    ``durs`` the classes' quarters. The pointer gives a length the probability of the notes that start that much
+    later; what it puts on "none" or on notes not written stays with the length head:
+    score = log p_dur + weight * log(p_pointer + p_rest * p_dur)."""
+    best = dur_logits.argmax(-1)
+    idx = np.nonzero(use)[0]
+    for i in idx:
+        lp = dur_logits[i] - np.logaddexp.reduce(dur_logits[i])
+        p = np.exp(succ[i] - np.logaddexp.reduce(succ[i]))
+        gap = start[idx] - start[i]
+        later = gap > 1e-3
+        mass = np.zeros(len(durs))
+        k = np.abs(durs[None] - gap[later][:, None]).argmin(1) if later.any() else np.zeros(0, int)
+        hit = np.abs(durs[k] - gap[later]) < 1e-3
+        np.add.at(mass, k[hit], p[idx[later]][hit])
+        rest = max(0.0, 1.0 - mass.sum())
+        best[i] = int(np.argmax(lp + weight * np.log(mass + rest * np.exp(lp) + 1e-6)))
+    return best
 
 
 def head_counts(out: dict, labels: torch.Tensor) -> dict:
@@ -193,7 +270,7 @@ def keep_mask(keep_logits: torch.Tensor, delete_above: float = 0.5) -> torch.Ten
 
 def placed_notes(out: dict, b: int, pitches, bar_est, own: np.ndarray, space, staves: int = 0,
                  delete_above: float = 0.5, pos_est=None, beat_decode=None, dur_chooser=None,
-                 frame=None, perf=None, simplicity: float = 0.0) -> list[Placed]:
+                 frame=None, perf=None, simplicity: float = 0.0, succ=None) -> list[Placed]:
     """Item ``b`` of a batch's predictions -> the notes to render: every own note (window or
     carried, ``own`` mask over the item's notes; context notes belong to other windows) the keep
     head keeps, at its predicted bar (grid bar + correction, never before bar 0), position,
@@ -227,6 +304,17 @@ def placed_notes(out: dict, b: int, pitches, bar_est, own: np.ndarray, space, st
         pick["sub"], pick["dur"] = decode_item(out["sub"][b, :n].float().cpu().numpy(),
                                                out["dur"][b, :n].float().cpu().numpy(), pick, bar_est, pos_est,
                                                np.asarray(own[:n], bool) & keep, fams, beat_decode)
+    if succ is not None and "succ" in out and succ[0] > 0:   # (weight, bar starts): lengths from successor attention too
+        weight, starts = succ
+        use = np.asarray(own[:n], bool) & keep & ~flags[:, 0]    # grace notes have no length and end none
+        bars = np.clip(np.asarray(bar_est[:n], np.int64) + pick["delta"] - 1, 0, len(starts) - 1)
+        start = starts[bars] + np.array([float(space.pos_value(a, b_)) for a, b_ in zip(pick["pos"], pick["sub"])])
+        full = out["succ"][b, :n].float().cpu().numpy()
+        full = np.concatenate([full[:, :n], full[:, -1:]], 1)    # the batch's padding left out, "none" kept
+        new = successor_lengths(full, out["dur"][b, :n].float().cpu().numpy(), start, use,
+                                np.array([float(d) for d in space.durs]), float(weight))
+        free = use & (pick["dur"] == first_dur)                  # a length the beat decoding changed is kept
+        pick["dur"] = np.where(free, new, pick["dur"])
     res = []
     for i in np.nonzero(np.asarray(own[:n], bool) & keep)[0]:
         grace, arp, orns = unflag(int(sum(int(v) << k for k, v in enumerate(flags[i]))))
@@ -284,6 +372,9 @@ def load_labeller(path, device) -> NoteLabeller:
     ck = torch.load(path, map_location=device, weights_only=False)
     model = build_labeller(ck["config"]).to(device)
     model.load_state_dict(ck["model"])
+    tuned = Path(path).with_name("succ.json")
+    if model.cfg.successor and tuned.exists():
+        model.succ_weight = float(json.loads(tuned.read_text())["weight"])
     return model.eval()
 
 
@@ -317,7 +408,9 @@ def predict_placed(model, items: list[dict], coll, device, amp: bool, space, bat
                                   delete_above, pos_est=pe, beat_decode=beat_decode, dur_chooser=ch,
                                   frame=frames[i] if ch is not None else None,
                                   perf=performed(model.cfg, it["notes"]) if ch is not None else None,
-                                  simplicity=simplicity)
+                                  simplicity=simplicity,
+                                  succ=(model.succ_weight, item_bar_starts(it["notes"], it["bar_est"].numpy()))
+                                  if "succ" in out else None)
     return res
 
 

@@ -14,6 +14,7 @@ Our extension has to beat both our model as it is and the papers' idea to count 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -27,6 +28,9 @@ from src.eval.plan import SPLITS  # noqa: E402
 A_TESTS = (("the papers' idea: time-pitch attention against ours as it is", "nl_gq_tp_p20k", "nl_gq_p20k"),
            ("our extension: grid-aware attention against ours as it is", "nl_gq_tpg_p20k", "nl_gq_p20k"),
            ("our extension against the papers' idea", "nl_gq_tpg_p20k", "nl_gq_tp_p20k"))
+S_TESTS = (("successor attention against ours as it is", "nl_gq_s_p20k", "nl_gq_p20k"),
+           ("successor and grid-aware attention against ours as it is", "nl_gq_tpgs_p20k", "nl_gq_p20k"),
+           ("grid-aware attention on top of successor attention", "nl_gq_tpgs_p20k", "nl_gq_s_p20k"))
 B_TESTS = (("the papers' idea: any token hidden, against nothing hidden", "hist50", "hyp_real"),
            ("our extension: where-in-the-bar tokens hidden, against nothing hidden", "metr50", "hyp_real"),
            ("our extension against the papers' idea", "metr50", "hist50"))
@@ -54,15 +58,26 @@ def verdict(words: list[str]) -> str:
     return "worth a full run" if "better" in words and "worse" not in words else "not worth a full run"
 
 
+COND = ("clean", "real", "periscope", "gangqinpu")
+
+
+def write(out: str, lines: list[str]):
+    Path(out).mkdir(parents=True, exist_ok=True)
+    (Path(out) / "report.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=1)
-    ap.add_argument("--out", default="outputs/borrow")
+    ap.add_argument("--successor", action="store_true", help="pace/successor.sh's labellers (part A's comparison only)")
+    ap.add_argument("--out", default="")
     args = ap.parse_args(argv)
+    args.out = args.out or ("outputs/successor" if args.successor else "outputs/borrow")
     L = ["# New ideas built on newer papers", "", __doc__.split("\n\n", 2)[2].strip(), "", "## A. Attention in the note labeller", ""]
     data = [(cond, load(Path(root) / "results.json") if (Path(root) / "results.json").exists() else {})
             for root, conds in SETS for cond in conds]
-    for title, new, old in A_TESTS:
+    for title, new, old in (S_TESTS if args.successor else A_TESTS):
         L += [f"### {title}", "", f"`{new}` minus `{old}`", "",
               "| test set | seeds | without | with | difference | 95% interval | |", "|---|---|---|---|---|---|---|"]
         words = []
@@ -85,6 +100,15 @@ def main(argv=None):
                 L.append(f"| {cond} | {name} | {sum(b[p] for p in common) / len(common):.2f} | "
                          f"{sum(a[p] for p in common) / len(common):.2f} | {r['mean']:+.2f} | [{r['lo']:+.2f}, {r['hi']:+.2f}] | {w} |")
         L += ["", f"**{verdict(words)}** (the rows over both seeds decide)", ""]
+    if args.successor:
+        L += ["## Windows on the true grid: written-length accuracy", "", "| labeller | trust in the pointer | " + " | ".join(COND) + " |",
+              "|---|---|" + "---|" * len(COND)]
+        for nl in [n + s for n in ("nl_gq_p20k", "nl_gq_s_p20k", "nl_gq_tpgs_p20k") for s in ("", "_s1")]:
+            run = Path("outputs/runs") / nl
+            ev = json.loads((run / "eval_pieces_best.json").read_text()) if (run / "eval_pieces_best.json").exists() else {}
+            w = json.loads((run / "succ.json").read_text())["weight"] if (run / "succ.json").exists() else "-"
+            L.append(f"| {nl} | {w} | " + " | ".join(f"{ev[c]['grid_true']['duration_acc']:.3f}" if "grid_true" in ev.get(c, {}) else "-" for c in COND) + " |")
+        return write(args.out, L)
     L += ["## B. The decoder's history hidden in training", ""]
     runs, jobs = Path("outputs/runs"), {}
     for arm in ("hyp_real", "hist50", "metr50"):
@@ -113,10 +137,7 @@ def main(argv=None):
                     L.append(f"| {cond} | {mode} | {metric} F1 | {r['b']:.3f} | {r['a']:.3f} | {r['diff']:+.3f} | "
                              f"[{r['lo']:+.3f}, {r['hi']:+.3f}] | {', '.join(f'{x:+.3f}' for x in r['per_seed'])} | {w} |")
         L += ["", f"**{verdict(words)}**", ""]
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "report.md").write_text("\n".join(L) + "\n")
-    print("\n".join(L))
+    write(args.out, L)
 
 
 if __name__ == "__main__":

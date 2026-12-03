@@ -1460,3 +1460,18 @@ git pull && bash pace/borrow.sh
 ```
 
 It queues behind `pace/hypotheses.sh`'s `hreport`. `outputs/borrow/report.md` after `w_report`.
+
+## Successor attention: each note points at the note its written length reaches (after `pace/borrow.sh`; 6 jobs)
+
+97-98% of the written notes of PERiScoPe's and ASAP's test scores end exactly where another note starts (94.6% of the
+performed notes of 250 PERiScoPe windows end at another performed one), yet the labeller picks lengths among 330
+unrelated classes. `--successor` (`src/labeller.py`) adds one attention layer whose weights are the answer: which later
+note does this one lead into? Decoding weighs its answer with the length head's; the weight is tuned on validation
+(`scripts/tune_successor.py` -> `succ.json`). `pace/successor.sh`: nl_gq's recipe for 20k steps without it, with it, and
+with it and grid-aware attention, two seeds each, then whole pieces.
+
+```bash
+git pull && bash pace/successor.sh
+```
+
+It queues behind `pace/borrow.sh` if that is queued. `outputs/successor/report.md` after `y_report`.

@@ -527,6 +527,31 @@ def targets(rows: np.ndarray, bar_est: np.ndarray, space: LabelSpace) -> tuple[n
     return tg, fl
 
 
+def bar_starts(lengths: dict, last: int) -> np.ndarray:
+    """Quarters from bar 0 to each bar 0 .. ``last`` + 1. ``lengths``: bar -> quarters; a bar it lacks is as long as
+    the one before it (4 quarters without any)."""
+    out, cur = np.zeros(last + 2), float(lengths.get(min(lengths), 4.0)) if lengths else 4.0
+    for b in range(last + 1):
+        cur = float(lengths.get(b, cur)) or 4.0
+        out[b + 1] = out[b] + cur
+    return out
+
+
+def written_spans(rows: np.ndarray, win: Window) -> tuple[np.ndarray, np.ndarray]:
+    """Where each note of the label rows (LABEL_COLS) starts and ends as written, in quarters from bar 0 of the
+    window (float32 [N] each; -1 for notes without a written length: to delete, unknown, grace). The targets of the
+    labeller's successor attention: 97-98% of the notes of PERiScoPe's and ASAP's test scores end exactly where
+    another note starts."""
+    n = len(rows)
+    on, end = np.full(n, -1, np.float32), np.full(n, -1, np.float32)
+    idx = np.nonzero((rows[:, 0] == 1) & (rows[:, 4] > 0) & (rows[:, 1] >= 0))[0]
+    if len(idx):
+        starts = bar_starts({b: float(bar_quarters(ts)) for b, (ts, _) in enumerate(win.bars)}, int(rows[idx, 1].max()))
+        on[idx] = starts[rows[idx, 1]] + rows[idx, 2] / rows[idx, 3]
+        end[idx] = on[idx] + rows[idx, 4] / rows[idx, 5]
+    return on, end
+
+
 CONTRA_TOL = 0.06      # contradicted: every note of the beat within this much of a quarter of the other grid
 CONTRA_EDGE = 0.03     # ... which fits the beat's notes better by this much on average
 CONTRA_ANCHOR = 0.10   # the beat measured from where its on-the-quarter notes were played (at most this shift)

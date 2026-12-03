@@ -233,6 +233,11 @@ nl_flags() {
     nl_gq_tp_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --rope time_pitch --seed 1" ;;
     nl_gq_tpg_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --rope time_pitch_grid" ;;
     nl_gq_tpg_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --rope time_pitch_grid --seed 1" ;;
+    # pace/successor.sh: successor attention (s), and with grid-aware attention (tpgs)
+    nl_gq_s_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --successor" ;;
+    nl_gq_s_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --successor --seed 1" ;;
+    nl_gq_tpgs_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --successor --rope time_pitch_grid" ;;
+    nl_gq_tpgs_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --successor --rope time_pitch_grid --seed 1" ;;
     nl_gq_art_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --articulation 0.5" ;;
     # nl_gq's recipe, the training notes whose written split the performance contradicts left out of
     # the loss (src/notelabels.py contradicted; scripts/audit_labels.py)
@@ -342,6 +347,9 @@ case "$task" in
     ok=0
     for nl in "$@"; do
       if ! done_run "$nl"; then echo "$nl: not done (its evals job resumes it)"; ok=1; continue; fi
+      if [[ "$(nl_flags "$nl")" == *--successor* ]] && [ ! -f "outputs/runs/$nl/succ.json" ]; then
+        python scripts/tune_successor.py --run "outputs/runs/$nl" || { ok=1; continue; }
+      fi
       python scripts/eval_labeller.py --run "$nl" --normal-priority || { ok=1; continue; }
       in_list "$nl" "$fresh" && publish "$nl"   # finished in this job: published
     done
