@@ -66,7 +66,7 @@ def test_arms_end_to_end():
         tmp = Path(t)
         _toy(tmp)
         tiny = "--workers 0 --eval-every 2 --eval-loss-windows 4 --eval-decode-windows 1 --batch-tokens 256 --d-model 32 --enc-layers 1 --dec-layers 1 --warmup 1 --device cpu"
-        env = batch_env(STEPS="4", SEEDS="0 1", TRAIN_ARGS=tiny, EVAL_ARGS="--device cpu",
+        env = batch_env(OMP_NUM_THREADS="1", STEPS="4", SEEDS="0 1", TRAIN_ARGS=tiny, EVAL_ARGS="--device cpu",
                         PATH=f"{Path(sys.executable).parent}:{os.environ['PATH']}")
         for arm in ARMS:
             r = subprocess.run(["bash", "pace/hypotheses.sh", "run", arm], cwd=tmp, env=env, capture_output=True, text=True)
@@ -147,8 +147,8 @@ def test_batch():
         assert r.returncode == 0, r.stdout + r.stderr
         rows = [ln.split("\t") for ln in (tmp / "jobs.txt").read_text().splitlines()]
         by = {x[1].split("-J ")[1].split()[0]: x for x in rows}
-        assert list(by) == ["htests"] + [f"h_{a}" for a in ARMS] + ["hreport"]
-        assert "build_metrical.py --splits $s" in by["htests"][1]
+        assert list(by) == ["hlabels"] + [f"h_{a}" for a in ARMS] + ["hreport"]
+        assert "build_metrical.py --splits $s" in by["hlabels"][1]
         for a in ARMS:
             assert "--dependency=afterok:101" in by[f"h_{a}"][1] and f"run {a}" in by[f"h_{a}"][1]
         assert "afterany:102:103:104:105" in by["hreport"][1]

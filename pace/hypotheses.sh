@@ -11,8 +11,8 @@
 #   hyp_ctx      hyp_real with half of the contexts corrupted         - hyp_real   H2: imperfect contexts
 # (H2 uses synthetic corruption only, not the model's own predictions.)
 #   job          what                                                              waits for
-#   htests       tests/test_hypotheses.py, metrical labels where missing (CPU)       -
-#   h_<arm>      both seeds side by side on one GPU, then evaluated                 htests (ok)
+#   hlabels      the metrical head's labels, where missing (CPU, minutes)            -
+#   h_<arm>      both seeds side by side on one GPU, then evaluated                 hlabels (ok)
 #   hreport      outputs/hypotheses/report.md (CPU)                                 the four arms (finished or not)
 # A job cut off by its time limit: run this script again once nothing of it is queued. Finished runs are
 # skipped, the others resume.
@@ -63,7 +63,7 @@ for f in data/processed/vocab.json data/processed/train/index.npy \
   [ -e "$f" ] || { echo "no $f: build the data first (docs/data.md)"; exit 1; }
 done
 grep -qm1 '"pianocore"' data/processed/train/meta.jsonl || { echo "no PERiScoPe windows in data/processed/train: H2 and H3 need them (docs/data.md)"; exit 1; }
-if squeue -u "$USER" -h -o %j | grep -qE '^(h_hyp_|hreport|htests)'; then
+if squeue -u "$USER" -h -o %j | grep -qE '^(h_hyp_|hreport|htests|hlabels)'; then
   echo "hypothesis jobs are queued or running already: squeue -u \$USER"; exit 1
 fi
 mkdir -p outputs/hypotheses
@@ -71,13 +71,14 @@ export STEPS SEEDS
 # the metrical head's labels, where this data build lacks them (minutes; the training job would otherwise align
 # every window on the fly)
 LABELS="for s in train val val_transcribed; do [ ! -e data/processed/\$s/index.npy ] || [ -e data/processed/\$s/metrical.npy ] || python scripts/build_metrical.py --splits \$s --workers 8 || exit 1; done"
-tests=$(sbatch --parsable -J htests -o slurm-htests-%j.out -c 8 --mem=32G -t 1:00:00 \
-  --wrap="source pace/common.sh; python -m tests.test_hypotheses && $LABELS")
-echo "tests, and the metrical labels where missing: job $tests"
+# (tests/test_hypotheses.py is not part of the batch: its CPU trainings took over 20 minutes on a PACE node)
+labels=$(sbatch --parsable -J hlabels -o slurm-hlabels-%j.out -c 8 --mem=32G -t 1:00:00 \
+  --wrap="source pace/common.sh; export OMP_NUM_THREADS=1; $LABELS; echo labels ready")
+echo "metrical labels where missing: job $labels"
 ends=""
 for arm in $ARMS; do
   id=$(sbatch --parsable -J "h_$arm" -o "slurm-h_$arm-%j.out" --gres=gpu:1 "--constraint=${GPUS:-cuda13}" -c 16 \
-    --mem=96G -t 8:00:00 "--dependency=afterok:$tests" --kill-on-invalid-dep=yes \
+    --mem=96G -t 8:00:00 "--dependency=afterok:$labels" --kill-on-invalid-dep=yes \
     --wrap="source pace/common.sh; bash pace/hypotheses.sh run $arm")
   ends="$ends:$id"
   echo "$arm: job $id ($(arm_flags "$arm"))"
