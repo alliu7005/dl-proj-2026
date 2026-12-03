@@ -996,6 +996,7 @@ STAGE=pm2s bash pace/v2_data.sh       # the PM2S arm alone (4 jobs), if stage 3 
 STAGE=extend bash pace/v2_data.sh     # the meter models early stopping ended too soon: on to their last step (2-3 jobs)
 STAGE=evals bash pace/v2_data.sh      # the whole pieces again, the labellers' beat decoding tuned first (11-13 jobs)
 STAGE=pmlarge bash pace/v2_data.sh    # nl_v6_large on PM2S's beats (1 job), when STAGE=evals ran without it; mfinal waits for it
+STAGE=seq2seq bash pace/v2_data.sh    # sf_c128_gq30 (seq2seq trained with Gangqinpu) on the whole pieces against the release (2-3 jobs)
 bash pace/bundle_results.sh > r.tgz   # the scores, paired comparisons, meter evaluations, fine-tune status, queue: one .tgz
 COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
 ```
@@ -1045,6 +1046,17 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   `STAGE=evals`, with the models done, runs them again: `mbd`, `mbdl`, `mbdn` tune `nl_v6`, `nl_v6_large`,
   `nl_v6_noaria`; each labeller's whole pieces after its own; `mfinal` after them all; a pending
   `bteval` (`pace/v2_btft.sh`, `nl_v6`'s systems on the fine-tuned trackers' beats) made to wait for `mbd`.
+- **The seq2seq model trained with Gangqinpu, on the whole pieces** (`STAGE=seq2seq`, since 2026-12-03).
+  `sf_c128_gq30` was trained on Michael's account, and its whole-piece scores came from that account; it was never
+  paired with the release (`nl_v6 + meter_v4_gq_pmhs` on `pm2s_hos`'s beats). Copy its run folder in first
+  (`unzip -o pmp105_windows.zip` at the repo root gives `outputs/runs/sf_c128_gq30/`: `best.pt`, `vocab.json`,
+  `feature_stats.json`, `status.json` done). `sqsb` scores it on Beat This!'s beats (`sf_c128_gq30:meter:sb`, as the
+  seq2seq model before), and `sqpm` on PM2S's beats (`:spm`, when `outputs/runs/pm2s_hos/best.pt` is here). Both cover
+  ASAP and Gangqinpu, `--only-missing`. `sqfinal` (`afterany`) then runs Beyer & Dai's metrics and the paired
+  comparisons (`scripts/compare_systems.py`): the new seq2seq against the classical-only one, the release, the
+  release before it and Beyer & Dai, plus PM2S's beats against Beat This!'s. A pending `btfinal` / `mfinal` is made to wait for
+  `sqfinal`, so two scorings never write `results.json` at once. `SEQ_NEW=<run>` scores another seq2seq run the
+  same way.
 - The current `data/processed` is kept as `data/processed_pre_v6`.
 - To read the results on a laptop without copying terminal output: `pace/bundle_results.sh` writes them as one
   .tgz to stdout (its header has the PowerShell line: one ssh connection, unpacked under `outputs/pace_pull/`).

@@ -252,6 +252,23 @@ V6_PAIRS += [
 ]
 PAIRS += V6_PAIRS
 
+# the release since 2026-12-03 (nl_v6 + meter_v4_gq_pmhs on pm2s_hos's beats) against the seq2seq model trained
+# with Gangqinpu (round 12's sf_c128_gq30, scored here by pace/v2_data.sh STAGE=seq2seq): on Beat This!'s beats as
+# the demo gives them (_sb), and on PM2S's beats of the notes (_spm_hos)
+REL_PM = v6("nl_v6", "meter_v4_gq_pmhs", "_pm_rpm_hos")
+SEQ_GQ = "sf_c128_gq30_meter_sb"
+SEQ_GQ_PM = "sf_c128_gq30_meter_spm_hos"
+PAIRS += [
+    (SEQ_GQ, SEQ, "seq2seq trained with Gangqinpu against the classical-only one"),
+    (SEQ_GQ, REL_PM, "seq2seq (Gangqinpu) against the release"),
+    (SEQ_GQ, REL6, "seq2seq (Gangqinpu) against the release before it (nl_gq_mc + meter_v4_gq, Beat This!)"),
+    ("beyer_dai", SEQ_GQ, "Beyer & Dai against seq2seq (Gangqinpu)"),
+    (SEQ_GQ_PM, SEQ_GQ, "seq2seq (Gangqinpu): PM2S's beats instead of Beat This!'s"),
+    (SEQ_GQ_PM, REL_PM, "seq2seq (Gangqinpu) on PM2S's beats against the release"),
+    (SEQ, REL_PM, "seq2seq (classical only) against the release"),
+    ("beyer_dai", REL_PM, "Beyer & Dai against the release"),
+]
+
 def row(label, a, b, r):
     sure = r["hi"] < 0 or r["lo"] > 0
     d = "{:+.2f}".format(r["mean"])
