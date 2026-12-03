@@ -12,6 +12,8 @@
 #                                         # labellers' beat decoding tuned first (11-14 jobs)
 #   STAGE=pmlarge bash pace/v2_data.sh    # nl_v6_large on PM2S's beats alone (1 job), when STAGE=evals ran
 #                                         # before the large labeller's PM2S systems were in it; mfinal waits
+#   STAGE=seq2seq bash pace/v2_data.sh    # the seq2seq model trained with Gangqinpu (sf_c128_gq30, from another
+#                                         # account: unzip its run folder first) on the whole pieces (2-3 jobs)
 # AFTER=<Slurm dependency> (e.g. AFTER=afterok:123): every job of the stage that waits for nothing waits for
 # that instead, so a stage can be queued behind the one before it (stage 3 behind stage 2's dtrack); the
 # stage's checks that the earlier stage finished are then left to the jobs.
@@ -100,6 +102,19 @@
 #   mfinal   Beyer & Dai's metrics, paired.md                                       the whole pieces (any)
 # and a pending bteval (pace/v2_btft.sh: nl_v6's systems on the fine-tuned trackers' beats) made to
 # wait for mbd. Every system is scored ",missing": a job run again scores only what it has not.
+#
+# STAGE=seq2seq (2026-12-03: sf_c128_gq30, round 12's seq2seq model with 30% of its windows from Gangqinpu,
+# was trained and scored on Michael's account (10.18 / 11.45 / 3.87 / 3.98 MUSTER there), never here, so it
+# was never paired with the release, nl_v6 + meter_v4_gq_pmhs on pm2s_hos's beats; its run folder copied in:
+# outputs/runs/$SEQ_NEW with best.pt, vocab.json, feature_stats.json, status.json done):
+#   sqsb     $SEQ_NEW whole pieces, ASAP and Gangqinpu, meter mode with Beat This!'s beats (as the demo:     -
+#            the recording's; the rendered MIDI's on clean MIDI: system <run>_meter_sb)
+#   sqpm     the same with PM2S's beats of the notes everywhere (pm2s_hos: <run>_meter_spm_hos), when      -
+#            outputs/runs/$PM_RUN/best.pt is here
+#   sqfinal  Beyer & Dai's metrics, paired.md (scripts/compare_systems.py: it against the release, the   sqsb, sqpm (any)
+#            seq2seq before it, Beyer & Dai)
+# and a pending btfinal / mfinal made to wait for sqfinal (two scorings never write results.json at once).
+# Its jobs pass --only-missing: run again, they score only the inputs without a score.
 set -euo pipefail
 GPUS=${GPUS:-cuda13}
 G=(--gres=gpu:1 "--constraint=$GPUS")
@@ -113,7 +128,8 @@ COOKIES=${COOKIES:-}
 AFTER=${AFTER:-}
 PM_RUN=${PM_RUN:-pm2s_hos}
 PM_TAG=${PM_TAG:-hos}
-case "$STAGE" in fetch|build|train|pm2s|extend|evals|pmlarge) ;; *) echo "STAGE must be fetch, build, train, pm2s, extend, evals or pmlarge, not $STAGE"; exit 1 ;; esac
+SEQ_NEW=${SEQ_NEW:-sf_c128_gq30}   # STAGE=seq2seq: the seq2seq run scored
+case "$STAGE" in fetch|build|train|pm2s|extend|evals|pmlarge|seq2seq) ;; *) echo "STAGE must be fetch, build, train, pm2s, extend, evals, pmlarge or seq2seq, not $STAGE"; exit 1 ;; esac
 for f in "$PC/metadata.parquet" "$PC/periscope/selection.parquet" data/processed/vocab.json \
          data/processed/meter/train_gangqinpu.pkl data/raw/gangqinpu; do
   [ -e "$f" ] || { echo "no $f: run the earlier rounds first"; exit 1; }
@@ -216,6 +232,43 @@ pm2s_arm() {
   PMEVAL=$SYSJOBS
   echo "(those with PM2S's beats)"
 }
+
+if [ "$STAGE" = seq2seq ]; then
+  ids() { squeue -h -u "$USER" -n "$1" -o %i | paste -sd: -; }
+  q=$(ids sqsb,sqpm,sqfinal)
+  [ -z "$q" ] || { echo "the seq2seq whole pieces are queued already (job(s) $q): STAGE=seq2seq ran"; exit 1; }
+  for f in best.pt vocab.json feature_stats.json; do
+    [ -f "outputs/runs/$SEQ_NEW/$f" ] || { echo "no outputs/runs/$SEQ_NEW/$f: copy its run folder in first (pace/README.md)"; exit 1; }
+  done
+  grep -qs '"phase": *"done"' "outputs/runs/$SEQ_NEW/status.json" || { echo "outputs/runs/$SEQ_NEW is not done"; exit 1; }
+  # round 12 gave each test set 8 h; --only-missing, so a job cut short is finished by running it again
+  MISS="SYS_ARGS=--only-missing"
+  GQMISS="SYS_ARGS=\"--manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real --only-missing\""
+  submit sqsb "${G[@]}" -c 8 --mem=48G -t 8:00:00 \
+    --wrap="$ENV; rc=0; $MISS $JOBS systems $SEQ_NEW:meter:sb || rc=1; $GQMISS $JOBS systems $SEQ_NEW:meter:sb || rc=1; exit \$rc"
+  ends=$ID
+  echo "$SEQ_NEW on Beat This!'s beats, ASAP and Gangqinpu: job $ID"
+  if [ -f "outputs/runs/$PM_RUN/best.pt" ]; then
+    submit sqpm "${G[@]}" -c 8 --mem=48G -t 8:00:00 \
+      --wrap="$PMENV; rc=0; $MISS $JOBS systems $SEQ_NEW:meter:spm || rc=1; $GQMISS $JOBS systems $SEQ_NEW:meter:spm || rc=1; exit \$rc"
+    ends="$ends:$ID"
+    echo "$SEQ_NEW on PM2S's beats ($PM_RUN), ASAP and Gangqinpu: job $ID"
+  else
+    echo "note: no outputs/runs/$PM_RUN/best.pt: $SEQ_NEW on PM2S's beats left out"
+  fi
+  submit sqfinal -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$ends" --wrap="$FINAL"
+  fin=$ID
+  echo "Beyer & Dai's metrics, paired comparisons: job $fin"
+  for other in btfinal mfinal; do
+    o=$(squeue -h -u "$USER" -n "$other" -t PENDING -o %i | head -1)
+    if [ -n "$o" ]; then
+      add_dep "$o" "$fin"
+      echo "$other (job $o) now also waits for $fin: two scorings never write results.json at once"
+    fi
+  done
+  echo "($n jobs) watch: squeue -u \$USER"
+  exit 0
+fi
 
 if [ "$STAGE" = fetch ]; then
   submit dtests -c 8 --mem=32G -t 2:00:00 --wrap="$ENV; python -c 'import yt_dlp' || { echo 'pip install yt-dlp'; exit 1; }; python -m tests.test_data_v6 && python -m tests.test_bt && python -m tests.test_preprocessing"

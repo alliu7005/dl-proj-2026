@@ -590,6 +590,57 @@ def test_meter_recipe():
     assert " meter_v6_pmhs" in runs
 
 
+SEQ_FILES = ["outputs/runs/sf_c128_gq30/best.pt", "outputs/runs/sf_c128_gq30/vocab.json",
+             "outputs/runs/sf_c128_gq30/feature_stats.json", ("outputs/runs/sf_c128_gq30/status.json", '{"phase": "done"}')]
+
+
+def test_data_seq2seq():
+    """STAGE=seq2seq (2026-12-03: sf_c128_gq30 copied in from another account): it on ASAP and Gangqinpu with
+    Beat This!'s beats (_sb) and with pm2s_hos's (_spm), each job --only-missing on both and failing if either
+    does; the scoring after both, and a pending btfinal made to wait for it (a running one left alone). Without
+    the PM2S weights: _sb alone. Refused a second time, or with the run folder incomplete or not done."""
+    if shutil.which("bash") is None:
+        print("  (skipped: no bash)")
+        return
+    files = DATA_FILES + PM2S_FILES + SEQ_FILES
+    calls = []
+    r, jobs = run("pace/v2_data.sh", files, {"STAGE": "seq2seq", "QUEUED": "btfinal=9 mfinal=8", "RUNNING": "mfinal",
+                                             "DEP_OF": "7"}, calls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list(jobs) == ["sqsb", "sqpm", "sqfinal"], list(jobs)
+    i = {k: v[0] for k, v in jobs.items()}
+    sb, pm, fin = jobs["sqsb"][1], jobs["sqpm"][1], jobs["sqfinal"][1]
+    for c, spec in ((sb, "sf_c128_gq30:meter:sb"), (pm, "sf_c128_gq30:meter:spm")):
+        assert dep(c) is None and "--gres=gpu:1" in c and "-t 8:00:00" in c
+        assert c.count("bash pace/v2_jobs.sh systems " + spec) == 2, c   # ASAP, then Gangqinpu
+        assert "SYS_ARGS=--only-missing bash pace/v2_jobs.sh systems " + spec in c
+        assert ('SYS_ARGS="--manifest outputs/system_eval_gangqinpu/manifest.json --out outputs/system_eval_gangqinpu '
+                '--conditions gangqinpu,gangqinpu_real --only-missing" bash pace/v2_jobs.sh systems ' + spec) in c
+        assert "|| rc=1" in c and c.rstrip().endswith("exit $rc")
+    assert "PM2S_WEIGHTS" not in sb and "outputs/runs/pm2s_hos/best.pt" in pm and "PM2S_TAG=hos" in pm
+    assert dep(fin) == f"afterany:{i['sqsb']}:{i['sqpm']}" and "--gres" not in fin
+    assert fin.count("beyer_dai.py score") == 2 and fin.count("compare_systems.py") == 2
+    assert calls == ["show job 9", f"update JobId=9 Dependency=afterany:7,afterany:{i['sqfinal']}"], calls
+    # no PM2S weights: Beat This!'s beats alone, a note
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + SEQ_FILES, {"STAGE": "seq2seq"})
+    assert r.returncode == 0 and list(jobs) == ["sqsb", "sqfinal"] and "on PM2S's beats left out" in r.stdout
+    assert dep(jobs["sqfinal"][1]) == f"afterany:{jobs['sqsb'][0]}"
+    # SEQ_NEW: another run
+    other = [(f.replace("sf_c128_gq30", "sf_x") if isinstance(f, str) else (f[0].replace("sf_c128_gq30", "sf_x"), f[1]))
+             for f in SEQ_FILES]
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + other, {"STAGE": "seq2seq", "SEQ_NEW": "sf_x"})
+    assert r.returncode == 0 and "systems sf_x:meter:sb" in jobs["sqsb"][1]
+    # refused
+    for q in ("sqsb=5", "sqfinal=5"):
+        r, jobs = run("pace/v2_data.sh", files, {"STAGE": "seq2seq", "QUEUED": q})
+        assert r.returncode == 1 and "queued already" in r.stdout and not jobs, q
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + SEQ_FILES[1:], {"STAGE": "seq2seq"})
+    assert r.returncode == 1 and "no outputs/runs/sf_c128_gq30/best.pt" in r.stdout and not jobs
+    r, jobs = run("pace/v2_data.sh", DATA_FILES + SEQ_FILES[:3] + [("outputs/runs/sf_c128_gq30/status.json",
+                                                                   '{"phase": "train"}')], {"STAGE": "seq2seq"})
+    assert r.returncode == 1 and "is not done" in r.stdout and not jobs
+
+
 def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     for t in tests:

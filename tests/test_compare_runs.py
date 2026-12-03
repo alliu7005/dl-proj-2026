@@ -343,6 +343,45 @@ def test_v6_pairs():
     assert not missing, missing
     assert cs.REL6 == "v2_nl_gq_mc_meter_v4_gq_d95_tidy_bd" and cs.V6_BEST in names
 
+
+def test_seq2seq_gq_pairs():
+    """The release since 2026-12-03 and the seq2seq model trained with Gangqinpu (pace/v2_data.sh STAGE=seq2seq)
+    are named as system_scores.py names what those jobs write, and paired with each other, with the seq2seq model
+    before, Beyer & Dai and the release before; on fake results the pairs land in the right sections."""
+    import os
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import compare_systems as cs
+    from system_scores import system_name
+    old = {k: os.environ.pop(k, None) for k in ("PM2S_WEIGHTS", "PM2S_TAG")}
+    try:
+        os.environ.update(PM2S_WEIGHTS="w.pt", PM2S_TAG="hos")
+        assert cs.SEQ_GQ == system_name("sf_c128_gq30", "meter", "synth", None)
+        assert cs.SEQ_GQ_PM == system_name("sf_c128_gq30", "meter", "none", None, seq_beats="pm2s")
+        rel = system_name(None, "meter", "none", "nl_v6+meter_v4_gq_pmhs", delete_above=0.95, tidy=True,
+                          beat_decode=True, clean_beats="pm2s", real_beats="pm2s")
+        assert cs.REL_PM == rel == "v2_nl_v6_meter_v4_gq_pmhs_d95_tidy_bd_pm_rpm_hos", (cs.REL_PM, rel)
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    pairs = {(a, b) for a, b, _ in cs.PAIRS}
+    for p in [(cs.SEQ_GQ, cs.REL_PM), (cs.SEQ_GQ, cs.SEQ), (cs.SEQ_GQ, cs.REL6), ("beyer_dai", cs.SEQ_GQ),
+              (cs.SEQ_GQ_PM, cs.SEQ_GQ), (cs.SEQ_GQ_PM, cs.REL_PM), (cs.SEQ, cs.REL_PM), ("beyer_dai", cs.REL_PM)]:
+        assert p in pairs, p
+    with tempfile.TemporaryDirectory() as t:
+        pieces = []
+        for k in range(12):
+            for sysname, v in ((cs.SEQ_GQ, 10.0 + k % 3), (cs.REL_PM, 11.0 + k % 3)):
+                pieces.append({"system": sysname, "condition": "gangqinpu_real", "performance": "gangqinpu/%d" % k,
+                               "muster": {"MeanER": v}})
+        res = Path(t) / "results.json"
+        res.write_text(json.dumps({"pieces": pieces}))
+        cs.main(["--results", str(res), "--out", str(Path(t) / "paired.md"), "--ablation", ""])
+        text = (Path(t) / "paired.md").read_text()
+        assert "## gangqinpu_real" in text and "seq2seq (Gangqinpu) against the release |" in text
+        assert "**-1.00**" in text and "12/12" in text
+
 def test_login_node_python():
     """Runs with the login node's system python3: standard library only, Python 3.6 syntax."""
     for script in ("compare_runs.py", "compare_systems.py"):
