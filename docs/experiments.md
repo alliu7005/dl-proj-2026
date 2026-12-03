@@ -1917,6 +1917,9 @@ stopped at its first step (5-15 min jobs, `stopped (run again to resume) after e
 went to Lightning's `max_time` timer, which keeps its elapsed time in the checkpoint and restores it on
 resume, so the 3.5 h the first session spent was already used up. `--max-hours` is a timer of the
 session's own hours since (`session_timer`; `tests/test_bt.py test_resume_max_hours` reproduces both).
+The checkpoints' timer state gave each run's pace: the folds 0.46-0.53 h an epoch (1-1.6 h left),
+`bt_ft_full` finished (0.75 h an epoch), `bt_ftm_full` 1.25 h an epoch with four epochs left, so a full run's
+resume has 6.5 h (a 7 h job).
 
 ### Articulation pilot: plan (2026-11-27)
 

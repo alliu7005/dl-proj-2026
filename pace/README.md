@@ -1081,7 +1081,7 @@ python scripts/fetch_beat_this_data.py --exclude asap
 | `btbase`, `btbase2` | Beat This! from scratch without ASAP, its recipe (`bt_noasap`) | `btfetch` |
 | `ftfull`, `ft01`, `ft23`, `ftres` (stage 2) | `bt_ft_full`, `bt_ft_fold0`-`3`; any not finished resumed | stage 1 |
 | `ftmfull`, `ftm01`, `ftm23`, `ftmres` | the same for the multi-task `bt_ftm_*` | stage 1 |
-| `ftrfull`, `ftr0`-`3`, `ftmr...` (`STAGE=resume`) | each unfinished fine-tune resumed, up to 3.5 h (a full one 4.5 h; `--max-hours` counts the job's own hours); the pending `ftres` / `ftmres` cancelled, a pending `btprep` made to wait for these and `mresume` | the job training that run |
+| `ftrfull`, `ftr0`-`3`, `ftmr...` (`STAGE=resume`) | each unfinished fine-tune resumed, up to 3.5 h (a full one 6.5 h; `--max-hours` counts the job's own hours); a run whose resume is queued is kept (cancel a pending one and run again to resubmit it alone); the pending `ftres` / `ftmres` cancelled, a pending `btprep` made to wait for these, the kept ones and `mresume` | the job training that run |
 | `btprep` (stage 3) | both model sets (`outputs/beat_this/bt_ft*/models.json`); Gangqinpu's recordings tracked by both, the evaluation's by both full models (tags `ft`, `ftm`); renders against recordings for the released tracker and both new ones (`outputs/render_check_*/render_check.md`: read them before trusting `meter_v6_ft*`, whose rendered training beats should be no cleaner than real ones) | stage 2 |
 | `bttrack0`-`2` | every training performance rendered once and tracked by both sets, each piece by its fold's models | `btprep` |
 | `btmeter`, `btmeter2` | `meter_v6_ft`, `meter_v6_ftm` (the v6 recipe, each on its tracker's beats only) | the shards |
