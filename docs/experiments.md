@@ -1977,8 +1977,21 @@ Paired (`scripts/compare_systems.py`, 95% bootstrap over pieces; * = interval cl
 - Seq2seq against it: +0.52, +1.54*, +3.77*, +3.84*; Beyer & Dai: +1.01, +0.85, +4.14*, +3.85*.
 
 Release candidate: `nl_v6 + meter_v4_gq_pmhs` on `pm2s_hos`'s beats (picked on these test sets). The demo
-tracks with Beat This! and `scripts/publish_model.py` refuses meter models trained for PM2S's beats, so
-shipping it needs the demo on `--beats pm2s` with `pm2s_hos`'s weights.
+tracked with Beat This! and `scripts/publish_model.py` refused meter models trained for PM2S's beats, so
+shipping it took (2026-12-03):
+- the beats from the meter model's own tracker: `src/pipeline.py meter_beats` reads it from the meter
+  run's `config.json` (its PM2S weights by run name: the config's `pm2s` record, else the noise file's
+  tag), `V2Pipeline(beat_source="auto", pm2s_weights=...)` in the demo and `audio_to_score.py`; other
+  beats or other PM2S weights are said in each result's errors. Scoring (`system_scores.py`) keeps
+  passing its beats per run, unchanged;
+- a `pm2s` slot in the release (`src/release.py`, `models/pm2s/`: `pm2s_hos`'s state dict and a config
+  naming it), made by `export_models.py`, which refuses a release whose meter's PM2S weights it does
+  not hold;
+- `publish_model.py`: PM2S runs publishable (an empty slot, else `--force`), a meter for PM2S's beats
+  not gated against one for Beat This!'s (`--force`: the whole pieces decide), and promoted only with
+  its PM2S run in the slot (a PM2S run only when the default meter reads it), not even with
+  `--force`; each meter's beats kept in the manifest. Order: `pm2s_hos`, then `nl_v6 --force` (its
+  component onset F1 is 0.002 below `nl_gq_mc`'s), then `meter_v4_gq_pmhs --force`.
 
 ### Articulation pilot: plan (2026-11-27)
 

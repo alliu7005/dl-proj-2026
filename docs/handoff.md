@@ -17,7 +17,10 @@ The details behind every number are in [experiments.md](experiments.md).
 - **Two systems.** Both read Transkun V2's transcription of the audio:
   - **seq2seq** (the original plan): a transformer writes score tokens, 128 notes at a time.
   - **v2** (since 2026-11-20): a meter model decides the bars of the whole piece from Beat This!'s
-    beats, then a note labeller places every note in them.
+    beats, then a note labeller places every note in them. (Since 2026-12-03 the release reads our
+    retrained PM2S's beats of the notes instead, with the v6 labeller: 10.12 / 10.39 on real / clean,
+    ahead of seq2seq and Beyer & Dai; docs/experiments.md, "v6 on PM2S's beats". This handoff is the
+    round-4 state.)
 - **seq2seq is still the better system on the classical benchmark,** by more than chance. On
   MUSTER mean error (lower is better), on real recordings / clean MIDI:
 

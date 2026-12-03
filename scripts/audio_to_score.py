@@ -7,8 +7,12 @@ labeller) or the seq2seq score model decoding window by window.
                                      --meter outputs/runs/meter_v2_nonote/best.pt
     python scripts/audio_to_score.py recording.mp3 --ckpt outputs/runs/sf_base_reg_cab/best.pt --out my_dir
     python scripts/audio_to_score.py performance.mid --mode chained      # skip transcription; unguarded context
-    python scripts/audio_to_score.py performance.mid --v2 --beats pm2s   # beats from the notes (PM2S), not
-                                                                         # Beat This! on the MIDI rendered to audio
+    python scripts/audio_to_score.py performance.mid --v2 --beats beat_this   # Beat This! on the MIDI
+                                                                         # rendered to audio, not the meter's own
+
+v2's beats (--beats auto, the default): the tracker the meter model was trained for (src/pipeline.py
+meter_beats): the release's meter (since 2026-12-03) reads PM2S's beats of the notes, PM2S as we
+retrained it (--pm2s: models/pm2s/, else outputs/runs/pm2s_hos/); a meter for Beat This! its beats.
 
 Writes transcription.mid, tokens.txt, score.musicxml, score.mid and result.json (timings, counts).
 """
@@ -42,9 +46,11 @@ def main():
     ap.add_argument("--delete-above", type=float, default=None,
                     help="v2: leave a note out only when the labeller's p(delete) is above this (0.5: as "
                          f"trained, 1: keep every note; default {DELETE_ABOVE} for audio, {DELETE_ABOVE_MIDI} for MIDI, as the demo)")
-    ap.add_argument("--beats", default="beat_this", choices=list(BEAT_SOURCES),
-                    help="v2: where the beats come from: Beat This! (the recording; a MIDI file rendered to audio) "
-                         "or PM2S on the notes (src/pm2s_beats.py)")
+    ap.add_argument("--beats", default="auto", choices=["auto", *BEAT_SOURCES],
+                    help="v2: where the beats come from: auto (default: the tracker the meter model was trained for), "
+                         "Beat This! (the recording; a MIDI file rendered to audio) or PM2S on the notes (src/pm2s_beats.py)")
+    ap.add_argument("--pm2s", default=default_path("pm2s"),
+                    help="v2: PM2S's weights (default: the release's, models/pm2s/; PM2S's released ones if missing)")
     ap.add_argument("--no-tidy", action="store_true",
                     help="v2: keep written lengths that run just past the next onset (default: trim them)")
     ap.add_argument("--no-glissando", action="store_true", help="v2: write each note of a glissando, not its first and last joined by a gliss. line")
@@ -77,7 +83,8 @@ def main():
                           tempo_marks=TEMPO_MARKS and not args.no_tempo_marks,
                           grid_tempo=GRID_TEMPO and not args.constant_tempo,
                           pkspell=args.pkspell, engraving=args.engraving, swing=SWING and not args.no_swing,
-                          dur_chooser=args.dur_chooser, one_meter=None if args.no_one_meter else ONE_METER)
+                          dur_chooser=args.dur_chooser, one_meter=None if args.no_one_meter else ONE_METER,
+                          beat_source=args.beats, pm2s_weights=args.pm2s if Path(args.pm2s).exists() else None)
     else:
         pipe = ScorePipeline(args.ckpt, args.vocab, args.device)
     print(f"model: {pipe.info}", flush=True)
@@ -91,7 +98,7 @@ def main():
         if delete is None:
             from src.pipeline import MIDI_EXT
             delete = DELETE_ABOVE_MIDI if Path(args.input).suffix.lower() in MIDI_EXT else DELETE_ABOVE
-        res = pipe.run(args.input, out, progress=progress, delete_above=delete, beat_source=args.beats)
+        res = pipe.run(args.input, out, progress=progress, delete_above=delete)
     else:
         res = pipe.run(args.input, out, mode=args.mode, progress=progress, guard_margin=args.guard_margin)
     print()

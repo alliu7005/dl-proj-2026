@@ -1,6 +1,6 @@
 """Publish a finished training run to the Hugging Face model repo (src/release.py HF_REPO): archived
-under runs/<run>/ always, and made the default its slot serves (v2_meter, v2_labeller or seq2seq:
-what the demo and scripts/audio_to_score.py load) when it is at least as good as the current one.
+under runs/<run>/ always, and made the default its slot serves (v2_meter, v2_labeller, pm2s or
+seq2seq: what the demo and scripts/audio_to_score.py load) when it is at least as good as the current one.
 
     python scripts/publish_model.py --run outputs/runs/meter_v4_gq          # archive + promote if better
     python scripts/publish_model.py --run outputs/runs/nl_gq --dry-run      # what it would do
@@ -9,17 +9,27 @@ what the demo and scripts/audio_to_score.py load) when it is at least as good as
 pace/v2_jobs.sh calls it whenever a training run finishes and is evaluated (PUBLISH=0 turns that
 off); the demo pulls the new default when it starts and every hour (demo/app.py --update-every).
 
-What a run is (its config.json "arch"): a meter model, a note labeller, or a seq2seq model. It must
-be one the demo can run: a meter model trained for Beat This!'s beats (the demo tracks with it), not
-for PM2S's (train_meter.py --tracked pm2s / --aux pm2s); and it must be evaluated (a meter model
-tuned too: decode.json), since the gate reads its evaluation:
+What a run is (its config.json "arch"): a meter model, a note labeller, a seq2seq model, or PM2S's
+beat tracker (scripts/train_pm2s.py, arch pm2s_beat: the pm2s slot). It must be one the demo can run:
+a meter model trained for the released Beat This!'s beats or for PM2S's (the demo gives a meter model
+its own tracker's beats, src/pipeline.py meter_beats), not our fine-tuned Beat This!'s; and it must be
+evaluated (a meter model tuned too: decode.json), since the gate reads its evaluation:
   meter     eval_meter.json: (grid downbeat F + grid time-signature accuracy) / 2 per test condition
   labeller  eval_pieces_best.json: onset F1 with the true grid per condition
   seq2seq   eval_pieces_best.json: onset F1 in the demo's mode (src/pipeline.py MODES[0]) per condition
+  pm2s      none: a tracker is chosen on whole pieces; it fills an empty slot, else needs --force
 The gate compares the mean over the conditions both runs were scored on (at least 2) and promotes when
 the candidate is not lower. These are test-set scores: the gate picks the demo's default, not a
 reported result (docs/experiments.md has those, paired by performance). A default whose scores are
 unknown (not in the manifest, no evaluation here) is not replaced without --force.
+
+The beats (since 2026-12-03, when the release moved to PM2S's beats): a meter model trained for
+other beats than the default's (PM2S against Beat This!) is not compared by the gate, whose scores
+were measured on each one's own tracker: the whole-piece benchmark decides, and --force promotes it.
+A meter model trained for PM2S's beats becomes the default only when the pm2s slot holds the PM2S
+run it was trained on (publish that run first), and a PM2S run only when it is the one the default
+meter model reads (or that reads none): otherwise each is archived only, whatever --force says. The
+manifest keeps each meter model's beats ("beats": src/pipeline.py meter_beats).
 
 Everything goes up as one commit: runs/<run>/ (the slimmed checkpoint, its files, its evaluation),
 and when promoted the slot's folder and manifest.json (the release renamed <date>-<slot>-<run> and
@@ -46,22 +56,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.export_models import VOCABS, export  # noqa: E402
 from src.release import HF_REPO, RELEASE  # noqa: E402
 
-SLOT = {"meter": "v2_meter", "labeller": "v2_labeller", "seq2seq": "seq2seq"}
+SLOT = {"meter": "v2_meter", "labeller": "v2_labeller", "seq2seq": "seq2seq", "pm2s": "pm2s"}
 COND = {"meter": ("clean", "real", "periscope", "gangqinpu", "gangqinpu_real"),
         "labeller": ("clean", "real", "periscope", "gangqinpu"),
-        "seq2seq": ("clean", "real", "periscope")}
+        "seq2seq": ("clean", "real", "periscope"), "pm2s": ()}
 EVAL_FILES = {"meter": ("eval_meter.json", "decode.json"), "labeller": ("eval_pieces_best.json",),
-              "seq2seq": ("eval_pieces_best.json",)}
+              "seq2seq": ("eval_pieces_best.json",), "pm2s": ("status.json",)}
 MIN_SHARED = 2
-# the trackers whose beats the demo gives the meter model: the released Beat This! (on a recording,
-# or on a render of a MIDI file); a meter trained on another tracker's beats reads them wrong
-DEMO_TRACKERS = {"beat_this", "beat_this_render"}
+# the trackers whose beats the demo can give the meter model: the released Beat This! (on a recording,
+# or on a render of a MIDI file) and PM2S on the notes (the release's weights, the pm2s slot); a meter
+# trained on another tracker's beats (our fine-tuned Beat This!) reads them wrong
+DEMO_TRACKERS = {"beat_this", "beat_this_render", "pm2s"}
 
 
 def kind_of(run: Path) -> str:
     cfg = json.loads((run / "config.json").read_text()) if (run / "config.json").exists() else {}
     arch = cfg.get("arch")
+    if arch == "pm2s_beat" or (not cfg and is_pm2s(run / "best.pt")):   # a PM2S run copied in with best.pt alone
+        return "pm2s"
     return arch if arch in ("meter", "labeller") else "seq2seq"
+
+
+def is_pm2s(ckpt: Path) -> bool:
+    """Whether a checkpoint is PM2S's model as a plain state dict (scripts/train_pm2s.py's best.pt)."""
+    if not ckpt.exists():
+        return False
+    import torch
+
+    from src.pm2s_beats import _model
+    try:
+        sd = torch.load(ckpt, map_location="cpu", weights_only=True)
+    except Exception:  # noqa: BLE001  (a training checkpoint with more than tensors: not PM2S's)
+        return False
+    return isinstance(sd, dict) and set(sd) == set(_model().state_dict())
 
 
 def incompatible(run: Path, kind: str) -> str | None:
@@ -69,16 +96,23 @@ def incompatible(run: Path, kind: str) -> str | None:
     if not (run / "best.pt").exists():
         return f"{run / 'best.pt'} not found"
     if kind == "meter":
-        a = json.loads((run / "config.json").read_text()).get("args", {}) if (run / "config.json").exists() else {}
+        if not (run / "config.json").exists():   # the demo reads from it which tracker's beats to give it
+            return "no config.json (train_meter.py's): which tracker's beats it was trained for is unknown"
+        a = json.loads((run / "config.json").read_text()).get("args", {})
         tracked = {t for t in str(a.get("tracked") or "").split(",") if t and t != "none"}
-        if "pm2s" in tracked or a.get("aux", "none") not in (None, "none"):
-            return "trained for PM2S's beats (the demo tracks with Beat This!)"
         if tracked - DEMO_TRACKERS:   # e.g. our fine-tuned Beat This! (beat_this_ft): not the demo's tracker
             return (f"trained for another tracker's beats ({', '.join(sorted(tracked - DEMO_TRACKERS))}; "
-                    "the demo tracks with the released Beat This!)")
+                    "the demo tracks with the released Beat This! or PM2S)")
         if not (run / "decode.json").exists():
             return "its decoder is not tuned yet (no decode.json: eval_meter.py --tune)"
-    missing = [f for f in EVAL_FILES[kind][:1] if not (run / f).exists()]
+    if kind == "pm2s" and (run / "status.json").exists():   # finished: done, or stopped early (best.pt is its
+        try:                                                 # best); copied in without one: as it is
+            phase = json.loads((run / "status.json").read_text()).get("phase")
+        except (OSError, ValueError):
+            phase = None
+        if phase not in ("done", "stopped"):
+            return f"not finished training (status.json phase {phase})"
+    missing = [f for f in EVAL_FILES[kind][:1] if not (run / f).exists()] if kind != "pm2s" else []
     if missing:
         return f"not evaluated yet (no {missing[0]})"
     return None
@@ -103,6 +137,30 @@ def scores(run: Path, kind: str) -> dict:
             if m.get("onset_f1") is not None and m["onset_f1"] == m["onset_f1"]:
                 out[c] = float(m["onset_f1"])
     return out
+
+
+def beats_of(entry: dict | None) -> dict:
+    """A published meter model's beats (its manifest entry's "beats"; one published before they were
+    kept: Beat This!'s, as every default meter model was)."""
+    return (entry or {}).get("beats") or {"source": "beat_this", "pm2s_run": None}
+
+
+def beats_block(kind: str, run: Path, models: dict) -> str | None:
+    """Why this run may not become the default for the beats it needs or serves (None: it may):
+    a meter model trained for PM2S weights the pm2s slot does not hold; a PM2S run other than the one
+    the default meter model reads."""
+    from src.pipeline import meter_beats
+    held = (models.get("pm2s") or {}).get("source_run") or "released"
+    if kind == "meter":
+        need = meter_beats(run / "best.pt")["pm2s_run"]
+        if need and need != held:
+            return (f"it reads the beats of PM2S {need}, the pm2s slot holds {held}: publish outputs/runs/{need} "
+                    "first (scripts/publish_model.py --run outputs/runs/" + need + ")")
+    if kind == "pm2s":
+        need = beats_of(models.get("v2_meter"))["pm2s_run"]
+        if need and need != run.name:
+            return f"the default meter model reads the beats of PM2S {need}, not {run.name}'s"
+    return None
 
 
 def gate(cand: dict, cur: dict) -> tuple[bool, str]:
@@ -227,10 +285,23 @@ def main(argv=None, hub=None):
                        run / "decode.json" if kind == "meter" else None)
         entry.update(what=f"{RELEASE[slot]['what'].split(' (')[0]} ({run.name})", source_run=run.name,
                      eval_run=run.name, scores=cand)
+        if kind == "meter":
+            from src.pipeline import meter_beats
+            entry["beats"] = meter_beats(run / "best.pt")
         sha = entry["files"]["model.pt"]["sha256"]
         cur = models.get(slot)
+        other_beats = (kind == "meter" and cur is not None
+                       and beats_of(cur)["source"] != entry["beats"]["source"])
         if cur is None:
             promote, msg = True, "the slot is empty"
+        elif kind == "pm2s" and cur.get("files", {}).get("model.pt", {}).get("sha256") != sha:
+            promote, msg = False, (f"a PM2S tracker is chosen on whole pieces, not by the gate "
+                                   f"(the slot holds {cur.get('source_run')}: --force replaces it)")
+        elif other_beats and cur.get("files", {}).get("model.pt", {}).get("sha256") != sha:
+            promote, msg = False, (f"trained for {entry['beats']['source']}'s beats, the default "
+                                   f"({cur.get('source_run')}) for {beats_of(cur)['source']}'s: their scores are "
+                                   "each on its own tracker's beats and do not compare (the whole-piece benchmark "
+                                   "decides: --force)")
         elif cur.get("files", {}).get("model.pt", {}).get("sha256") == sha:
             changed = sorted(set(entry["files"]) ^ set(cur.get("files", {})) |
                              {f for f in entry["files"] if cur.get("files", {}).get(f, {}).get("sha256")
@@ -243,6 +314,9 @@ def main(argv=None, hub=None):
                 promote, msg = False, f"the current default's ({cur.get('source_run')}) scores are unknown"
         if args.force and cur is not None and cur.get("files", {}).get("model.pt", {}).get("sha256") != sha:
             promote, msg = True, f"--force ({msg})"
+        block = beats_block(kind, run, models) if promote else None
+        if block:   # the demo would read wrong beats: not even --force
+            promote, msg = False, block
         if args.no_promote:
             promote, msg = False, "--no-promote"
         known = archive.get(run.name, {}).get("sha256") == sha

@@ -38,7 +38,9 @@ def test_default_path():
     with tempfile.TemporaryDirectory() as t:
         try:
             rel.ROOT = Path(t)
-            assert rel.default_path("v2_labeller") == str(Path("outputs/runs/nl_base_gn/best.pt"))
+            assert rel.default_path("v2_labeller") == str(Path("outputs/runs/nl_v6/best.pt"))
+            assert rel.default_path("v2_meter") == str(Path("outputs/runs/meter_v4_gq_pmhs/best.pt"))
+            assert rel.default_path("pm2s") == str(Path("outputs/runs/pm2s_hos/best.pt"))
             f = Path(t) / "models" / "v2_labeller" / "model.pt"
             f.parent.mkdir(parents=True)
             f.write_text("x")
@@ -46,14 +48,37 @@ def test_default_path():
             assert rel.default_path("seq2seq") == str(Path("outputs/runs/sf_base_reg_cab/best.pt"))
         finally:
             rel.ROOT = old
-    assert set(rel.RELEASE) == {"v2_labeller", "v2_meter", "seq2seq"} and rel.DELETE_ABOVE == 0.95 and rel.TIDY
+    assert set(rel.RELEASE) == {"v2_labeller", "v2_meter", "pm2s", "seq2seq"} and rel.DELETE_ABOVE == 0.95 and rel.TIDY
+    from scripts.download_models import DEFAULT_FILES
+    assert "pm2s/*" in DEFAULT_FILES and "runs/*" not in DEFAULT_FILES
+
+
+def pm2s_run(d: Path, name: str = "pm2s_hos", phase: str = "done") -> Path:
+    """A finished PM2S run as scripts/train_pm2s.py leaves it: best.pt a plain state dict (random
+    weights here), config.json (arch pm2s_beat, its name), status.json."""
+    from src.pm2s_beats import _model
+    run = d / name
+    run.mkdir(parents=True)
+    torch.manual_seed(0)
+    torch.save(_model().state_dict(), run / "best.pt")
+    (run / "config.json").write_text(json.dumps({"arch": "pm2s_beat", "args": {"name": name}}))
+    (run / "status.json").write_text(json.dumps({"phase": phase, "step": 60000, "best_step": 52000, "best": 0.8}))
+    return run
+
+
+def pm2s_meter(met: Path, pm2s: str = "pm2s_hos") -> None:
+    """Make a tiny meter run one trained for that PM2S run's beats (its config.json, as train_meter.py writes it)."""
+    (met.parent / "config.json").write_text(json.dumps(
+        {"arch": "meter", "args": {"tracked": "pm2s", "aux": "none", "beat_noise": "configs/beat_noise_pm2s_hos.json"},
+         "pm2s": {"tag": "hos", "weights": f"/elsewhere/outputs/runs/{pm2s}/best.pt"}}))
 
 
 def test_export_and_download():
     """export_models.py on tiny checkpoints: each model without its optimizer state, its vocabulary
     (the run's own, else the first candidate that fits: a vocabulary one token short is passed
-    over), the decoder given, the model card, sha256 sums; the release loads as the demo loads it.
-    download_models.py fetches it (stand-in) and verifies it; a damaged file fails the check."""
+    over), the decoder given, PM2S's weights as they are with their run's config, the model card,
+    sha256 sums; the release loads as the demo loads it. download_models.py fetches it (stand-in) and
+    verifies it; a damaged file fails the check."""
     if not V.exists():
         print("  (skipped: no data/processed/vocab.json)")
         return
@@ -77,15 +102,31 @@ def test_export_and_download():
         card = tmp / "card.md"
         card.write_text("# models\n")
         out = tmp / "models"
+        pm = pm2s_run(tmp / "runs")
+        pm2s_meter(met)
         export_models.main(["--out", str(out), "--labeller", str(lab.parent), "--meter", str(met.parent),
                             "--decode", str(decode), "--seq2seq", str(seq_dir), "--vocab", str(tmp / "short.json"),
-                            "--vocab", str(V), "--card", str(card)])
+                            "--vocab", str(V), "--card", str(card), "--pm2s", str(pm)])
         assert (out / "README.md").read_text() == "# models\n"
         m = json.loads((out / "manifest.json").read_text())
-        assert set(m["models"]) == {"v2_labeller", "v2_meter", "seq2seq"} and m["settings"] == {"delete_above": 0.95,
-                                                                                               "tidy": True}
+        assert set(m["models"]) == {"v2_labeller", "v2_meter", "pm2s", "seq2seq"} and m["settings"] == {"delete_above": 0.95,
+                                                                                                       "tidy": True}
+        # PM2S: its weights as trained (a plain state dict), its run's config (the name the pipeline compares)
+        assert (out / "pm2s" / "model.pt").read_bytes() == (pm / "best.pt").read_bytes()
+        assert set(m["models"]["pm2s"]["files"]) == {"model.pt", "config.json"} and m["models"]["pm2s"]["best_step"] == 52000
+        from src.pipeline import V2Pipeline, pm2s_run_of
+        assert pm2s_run_of(out / "pm2s" / "model.pt") == "pm2s_hos"
+        demo = V2Pipeline(out / "v2_labeller" / "model.pt", out / "v2_meter" / "model.pt", device="cpu",
+                          beat_source="auto", pm2s_weights=out / "pm2s" / "model.pt")      # as the demo loads it
+        assert demo.beat_source == "pm2s" and demo.beat_warning is None
+        # a PM2S run copied in with best.pt alone: the export's config names it after its folder
+        bare = tmp / "bare" / "pm2s_hos"
+        bare.mkdir(parents=True)
+        shutil.copy(pm / "best.pt", bare / "best.pt")
+        export_models.export("pm2s", bare, tmp / "bare_out", "pm2s", [])
+        assert pm2s_run_of(tmp / "bare_out" / "pm2s" / "model.pt") == "pm2s_hos"
         sizes = {"v2_labeller": lab, "v2_meter": met, "seq2seq": seq}
-        for name in m["models"]:
+        for name in sizes:
             ck = torch.load(out / name / "model.pt", map_location="cpu", weights_only=False)
             assert "opt" not in ck and "epoch" not in ck and ck["step"] == 1234 and ck["best_step"] == 1000, ck.keys()
             assert m["models"][name]["files"]["model.pt"]["bytes"] < sizes[name].stat().st_size, name
@@ -123,7 +164,9 @@ def test_export_and_download():
 
 
 def test_export_refuses():
-    """No checkpoint, no fitting vocabulary, no tuned decoder: a clear error, not a broken release."""
+    """No checkpoint, no fitting vocabulary, no tuned decoder, a meter model for PM2S's beats without the
+    PM2S weights it was trained on (other weights, or none), a PM2S checkpoint that is not PM2S's model:
+    a clear error, not a broken release."""
     if not V.exists():
         print("  (skipped: no data/processed/vocab.json)")
         return
@@ -139,17 +182,33 @@ def test_export_refuses():
         (seq_dir / "vocab.json").unlink()
         short = Vocab.load(str(V))
         Vocab(short.itos[:-1], short.counts).save(str(tmp / "short.json"))
-        ok = ["--labeller", str(lab.parent), "--meter", str(met.parent)]
-        for args, msg in ((["--labeller", str(tmp / "none"), "--no-seq2seq"], "not found"),
-                          (ok + ["--seq2seq", str(seq_dir), "--vocab", str(tmp / "short.json")], "fits"),
-                          (ok + ["--vocab", str(V), "--decode", str(tmp / "none.json"), "--no-seq2seq"],
-                           "tuned decoder")):
+        ok = ["--labeller", str(lab.parent), "--meter", str(met.parent), "--no-pm2s"]
+        pm2s_meter(met)
+        other = pm2s_run(tmp / "runs", "pm2s_x")
+        broken = tmp / "runs" / "pm2s_broken"
+        shutil.copytree(other, broken)
+        torch.save({"not": torch.zeros(2)}, broken / "best.pt")
+        withpm = ["--labeller", str(lab.parent), "--meter", str(met.parent), "--vocab", str(V), "--no-seq2seq"]
+        for args, msg, check in ((["--labeller", str(tmp / "none"), "--no-seq2seq", "--no-pm2s"], "not found", False),
+                                 (ok + ["--seq2seq", str(seq_dir), "--vocab", str(tmp / "short.json")], "fits", False),
+                                 (ok + ["--vocab", str(V), "--decode", str(tmp / "none.json"), "--no-seq2seq"],
+                                  "tuned decoder", False),
+                                 (withpm + ["--pm2s", str(other)], "PM2S pm2s_hos, not pm2s_x", True),
+                                 (withpm + ["--no-pm2s"], "PM2S pm2s_hos, not released", True),
+                                 (withpm + ["--pm2s", str(broken)], "state_dict", False)):
             try:
-                export_models.main(["--out", str(tmp / "models"), "--no-check"] + args)
+                export_models.main(["--out", str(tmp / "models")] + ([] if check else ["--no-check"]) + args)
                 raise AssertionError(f"{args}: not refused")
-            except (FileNotFoundError, ValueError) as e:
+            except (FileNotFoundError, ValueError, RuntimeError) as e:
                 assert msg in str(e), (args, e)
             assert not (tmp / "models").exists()                  # nothing half-written in its place
+        # a meter run without its config.json: which beats it reads is unknown
+        (met.parent / "config.json").unlink()
+        try:
+            export_models.main(["--out", str(tmp / "models"), "--no-check"] + withpm + ["--no-pm2s"])
+            raise AssertionError("a meter without config.json: not refused")
+        except FileNotFoundError as e:
+            assert "config.json" in str(e), e
 
 
 def test_upload():

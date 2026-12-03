@@ -4,7 +4,8 @@
     audio --Transkun V2--> performance MIDI --note windows--> score model (meter) --> tokens
           --> MusicXML + score MIDI
     V2Pipeline (v2, at the end of this file):
-    audio --Transkun V2--> performance MIDI, --Beat This!--> beats --meter model--> the piece's grid
+    audio --Transkun V2--> performance MIDI, --Beat This! (or PM2S on the notes: the tracker the meter
+          model was trained for)--> beats --meter model--> the piece's grid
           --note labeller, every window in its stretch of the grid--> one score --> MusicXML + MIDI
 
 Used by the demo (demo/app.py), scripts/system_scores.py and scripts/audio_to_score.py. Windows
@@ -238,12 +239,62 @@ class Result:
 BEAT_SOURCES = ("beat_this", "pm2s")
 
 
+def _run_config(ckpt) -> dict:
+    """The training run's config.json beside a checkpoint ({} if there is none, or it does not read)."""
+    try:
+        return json.loads((Path(ckpt).parent / "config.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def meter_beats(meter_ckpt) -> dict:
+    """Which tracker's beats a meter model was trained for, from its run's config.json
+    (scripts/train_meter.py, kept beside the checkpoint in models/v2_meter/ too):
+    {"source": "pm2s" | "beat_this", "pm2s_run": the PM2S weights it read, by run name (pm2s_hos;
+    "released": PM2S's own), None when it reads no PM2S beats}.
+
+    Trained for PM2S's beats = its simulated tracker errors are PM2S's (--beat-noise
+    configs/beat_noise_pm2s*.json), or PM2S is its only tracked source. The weights: the config's
+    "pm2s" record (since 2026-11-25), else the tag in the noise file's name (beat_noise_pm2s_<tag>.json
+    -> pm2s_<tag>; beat_noise_pm2s.json -> released). A second tracker (--aux pm2s) reads PM2S's beats
+    too, as evidence: its source stays Beat This!. No config: Beat This! (every meter before PM2S)."""
+    cfg = _run_config(meter_ckpt)
+    a = cfg.get("args") or {}
+    tracked = {t for t in str(a.get("tracked") or "").split(",") if t and t != "none"}
+    noise = Path(str(a.get("beat_noise") or "")).stem
+    source = "pm2s" if noise.startswith("beat_noise_pm2s") or tracked == {"pm2s"} else "beat_this"
+    if source == "beat_this" and a.get("aux", "none") in (None, "none"):
+        return {"source": source, "pm2s_run": None}
+    rec = cfg.get("pm2s") or {}
+    if rec.get("weights"):
+        run = "released" if rec["weights"] == "released" else Path(rec["weights"]).parent.name
+    else:
+        tag = noise[len("beat_noise_pm2s"):].lstrip("_") if noise.startswith("beat_noise_pm2s") else ""
+        run = f"pm2s_{tag}" if tag else "released"
+    return {"source": source, "pm2s_run": run}
+
+
+def pm2s_run_of(weights) -> str:
+    """The run name of PM2S weights (what meter_beats compares): models/pm2s/model.pt -> its run's
+    config.json name (scripts/train_pm2s.py, exported beside it); outputs/runs/<run>/best.pt -> <run>;
+    None -> $PM2S_WEIGHTS's, else "released" (src/pm2s_beats.py default_weights_path)."""
+    import os
+    if weights is None:
+        weights = os.environ.get("PM2S_WEIGHTS") or None
+        if weights is None:
+            return "released"
+    name = (_run_config(weights).get("args") or {}).get("name")
+    return str(name) if name else Path(weights).parent.name
+
+
 class _FrontEnd:
     """Audio -> performance MIDI (Transkun) and beats (Beat This!, or PM2S from the notes), loaded
-    on first use. Needs ``self.device``."""
+    on first use. Needs ``self.device``; ``self.pm2s_weights`` (if set): the PM2S checkpoint (None:
+    $PM2S_WEIGHTS, else PM2S's released weights)."""
     _transkun = None
     _tracker = None
     _pm2s = None
+    pm2s_weights = None
 
     def transcribe(self, audio: Path, midi_out: Path) -> Path:
         if self._transkun is None:
@@ -272,7 +323,7 @@ class _FrontEnd:
         for a MIDI input, the alternative to Beat This! on the MIDI rendered to audio."""
         if self._pm2s is None:
             from .pm2s_beats import PM2SBeats
-            self._pm2s = PM2SBeats(device="cuda" if self.device.type == "cuda" else "cpu")
+            self._pm2s = PM2SBeats(self.pm2s_weights, device="cuda" if self.device.type == "cuda" else "cpu")
         return self._pm2s(notes)
 
     def track_midi_beats(self, notes: np.ndarray, checkpoint: str = "final0"):
@@ -613,7 +664,8 @@ def follow_map(grid: dict, placed: list) -> dict | None:
 
 class V2Pipeline(_FrontEnd):
     """v2 (docs/experiments.md, "v2: grid first, then label every note"): the piece's beats (Beat This! on the
-    audio; a MIDI input rendered to audio first, src/synth.py), the meter model's grid of the whole
+    audio, a MIDI input rendered to audio first, src/synth.py; or PM2S on the notes, the transcription
+    of a recording or the MIDI: ``beat_source``), the meter model's grid of the whole
     piece over them (src/meter.py: bars, time signatures; its tuned decoder, decode.json) and a key
     signature from the notes, then the note labeller on every window cut as the test sets are,
     each in its stretch of the grid (src/notelabels.py window_frame), and all the labelled notes
@@ -631,8 +683,15 @@ class V2Pipeline(_FrontEnd):
                  beat_decode: bool = False, two_voices: bool = False, tempo_marks: bool = False,
                  grid_tempo: bool = True, pkspell: bool = False, engraving: bool = False, swing: bool = False,
                  dur_chooser: bool = False, one_meter: float | None = None, refine: float = 0.0,
-                 simplicity: float = 0.0, simplify: bool = False):
-        """``glissando``: find glissandos in the notes (src/glissando.py) and write each as its first
+                 simplicity: float = 0.0, simplify: bool = False, beat_source: str = "beat_this",
+                 pm2s_weights: str | Path | None = None):
+        """``beat_source``: where ``run`` takes the beats from unless told otherwise: beat_this, pm2s,
+        or auto: the tracker the meter model was trained for (meter_beats: the release's meter for
+        PM2S's beats gets PM2S's; what the demo and scripts/audio_to_score.py use). ``pm2s_weights``:
+        the PM2S checkpoint (the release's models/pm2s/model.pt; None: $PM2S_WEIGHTS, else PM2S's
+        released weights). Beats from another tracker, or other PM2S weights, than the meter model
+        was trained for are said in every result's errors (``beat_warning``): it reads them wrong.
+        ``glissando``: find glissandos in the notes (src/glissando.py) and write each as its first
         and last note joined by a "gliss." line, not as the run of notes. ``timing_check``: a note
         written on a triplet position but played on a straight eighth or sixteenth is moved there
         (src/timing.py). ``readable``: rests of a 16th or less closed, overlaps of a 16th or less
@@ -704,9 +763,33 @@ class V2Pipeline(_FrontEnd):
         self.simplify = bool(simplify)     # rare written lengths made plain (src/readable.py simplify_lengths)
         self.simplicity = float(simplicity)   # rarer rhythms cost extra (src/labeller.py rhythm_complexity)
         self.refine = float(refine)        # the labeller's bar lines fed back to the meter decoder (src/grid_sources.py)
+        # the beats: the meter model's own tracker (auto), or the one asked for, with a warning when they differ
+        self.meter_beats = meter_beats(meter_ckpt)
+        if beat_source == "auto":
+            beat_source = self.meter_beats["source"]
+        if beat_source not in BEAT_SOURCES:
+            raise ValueError(f"beat_source must be auto or one of {BEAT_SOURCES}, not {beat_source!r}")
+        self.beat_source = beat_source
+        self.pm2s_weights = str(pm2s_weights) if pm2s_weights else None
+        self.beat_warning = self._beat_warning(beat_source)
         self.info = {"system": "v2", "labeller": str(labeller_ckpt), "meter": str(meter_ckpt),
                      "params_M": round((n_lab + n_met) / 1e6, 1), "device": str(self.device),
-                     "decode": self.decode_cfg.to_dict()}
+                     "decode": self.decode_cfg.to_dict(), "meter_beats": self.meter_beats["source"],
+                     **({"pm2s": pm2s_run_of(self.pm2s_weights)} if beat_source == "pm2s" or self.meter_beats["pm2s_run"]
+                        else {})}   # the beats each run used: its stats' "beats" (and errors, when not the meter's)
+
+    def _beat_warning(self, source: str) -> str | None:
+        """Why the beats from ``source`` are not those the meter model was trained for (None: they are)."""
+        want = self.meter_beats
+        if source != want["source"]:
+            return (f"the meter model was trained for {want['source']}'s beats, not {source}'s: "
+                    f"its grid reads them wrong")
+        if want["pm2s_run"]:
+            have = pm2s_run_of(self.pm2s_weights)
+            if have != want["pm2s_run"]:
+                return (f"the meter model was trained for the beats of PM2S {want['pm2s_run']}, not {have}: "
+                        f"its grid reads them wrong")
+        return None
 
     # ------------------------------------------------------------------ steps
     def grid(self, notes: np.ndarray, beats: tuple, fix_jumps: bool | None = None, logp_fn=None) -> dict:
@@ -896,7 +979,7 @@ class V2Pipeline(_FrontEnd):
     # ------------------------------------------------------------------ all of it
     def run(self, src: str | Path, out_dir: str | Path, progress: Progress = _noop, beats: tuple | None = None,
             beat_checkpoint: str = "final0", delete_above: float | None = None, tidy: bool | None = None,
-            beat_source: str = "beat_this", glissando: bool | None = None, timing_check: bool | None = None,
+            beat_source: str | None = None, glissando: bool | None = None, timing_check: bool | None = None,
             readable: bool | None = None, fix_jumps: bool | None = None, timing_beats: bool | None = None,
             beat_decode: bool | None = None, two_voices: bool | None = None, grid_given=None, logp_fn=None,
             **_) -> Result:
@@ -906,10 +989,14 @@ class V2Pipeline(_FrontEnd):
         ``beat_checkpoint``: the Beat This! model that tracks them (scripts/system_scores.py gives
         each ASAP test piece the cross-validation model that never heard it). ``beat_source``:
         beat_this (the recording; a MIDI input rendered to audio first) or pm2s (PM2S on the notes:
-        the MIDI, or the transcription of a recording). ``glissando``, ``timing_check``, ``timing_beats``, ``beat_decode``, ``readable``,
-        ``fix_jumps``, ``two_voices``: the pipeline's settings if None."""
+        the MIDI, or the transcription of a recording); None: the pipeline's (its ``beat_source``).
+        Tracked beats the meter model was not trained for: said in the errors. ``glissando``,
+        ``timing_check``, ``timing_beats``, ``beat_decode``, ``readable``, ``fix_jumps``,
+        ``two_voices``: the pipeline's settings if None."""
+        beat_source = beat_source or getattr(self, "beat_source", "beat_this")
         if beat_source not in BEAT_SOURCES:
             raise ValueError(f"beat_source must be one of {BEAT_SOURCES}, not {beat_source!r}")
+        beat_warning = self._beat_warning(beat_source) if beats is None and hasattr(self, "meter_beats") else None
         from collections import Counter
         src, out = Path(src), Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -949,6 +1036,8 @@ class V2Pipeline(_FrontEnd):
                 beat_info += f" ({beat_checkpoint}): {len(beats[0])} beats, {int(beats[1].sum())} downbeats"
         timing["beats_s"] = round(time.perf_counter() - t, 1)
         res = Result([], files)
+        if beat_warning:
+            res.errors.append(f"beats: {beat_warning}")
         if beats is not None:  # only the beats of the music (a recording can hold more than this piece)
             span = (beats[0] >= float(notes[:, ONSET].min()) - 1.0) & (beats[0] <= float(notes[:, OFFSET].max()) + 1.0)
             beats = (beats[0][span], beats[1][span])

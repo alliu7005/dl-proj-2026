@@ -7,8 +7,9 @@ publish hook in pace/v2_jobs.sh).
 The Hub is a stand-in (a folder as the repo, with commits and tags), so nothing leaves the machine.
 Covers: the first run into an empty repo becomes the default; a worse run is archived only; the
 same run again changes nothing; a better one replaces the default (its history kept); --force; a
-meter model trained for PM2S or for another tracker than the released Beat This! (our fine-tuned
-one), an unevaluated run, no login refused; the demo's update downloads only
+meter model trained for another tracker than the released Beat This! or PM2S (our fine-tuned
+one), an unevaluated run, no login refused; PM2S's weights in their slot, and a meter model for
+PM2S's beats promoted only with them; the demo's update downloads only
 when the repo's default changed (and never the archive), survives being offline, and swaps the new
 models in; the batch jobs publish what they finish, PUBLISH=0 nothing.
 """
@@ -145,10 +146,8 @@ def test_publish():
         assert "files changed (decode.json)" in m["history"][-1]["why"]
         assert json.loads((tmp / "hub" / "me/models" / "v2_meter" / "decode.json").read_text())["decode"]["bar_weight"] == 4.0
         assert P.main(["--run", str(b)] + repo, hub=hub) == 0 and len(hub.commits) == n + 1   # and then nothing
-        # refused: trained for PM2S, not tuned, not evaluated, not logged in
-        pm = meter_run(runs, "meter_pm", {"clean": 0.9, "real": 0.9}, args={"tracked": "pm2s"})
-        assert P.main(["--run", str(pm)] + repo, hub=hub) == 1
-        # refused: trained on our fine-tuned Beat This!'s beats (the demo tracks with the released one)
+        # refused: trained on our fine-tuned Beat This!'s beats (the demo tracks with the released one or PM2S),
+        # not tuned, not evaluated, not logged in (a meter for PM2S's beats: test_publish_pm2s)
         ft = meter_run(runs, "meter_ft", {"clean": 0.9, "real": 0.9}, args={"tracked": "beat_this_ft,beat_this_render_ft"})
         assert P.main(["--run", str(ft)] + repo, hub=hub) == 1
         assert "another tracker" in P.incompatible(ft, "meter")
@@ -171,6 +170,82 @@ def test_publish():
         tp = meter_run(runs, "meter_v3_tp", {"clean": 0.4, "real": 0.4})
         cur = {"source_run": "meter_v3", "sources": {"decode.json": str(tp / "decode.json")}}
         assert P.current_scores(cur, "meter", runs) == {"clean": 0.4, "real": 0.4}
+
+
+def test_publish_pm2s():
+    """The move to PM2S's beats (2026-12-03): a meter model for PM2S's beats is not gated against a
+    default for Beat This!'s (archived only; --force promotes it) and becomes the default only once the
+    pm2s slot holds the PM2S run it was trained on, even with --force; that run fills the empty slot;
+    then the meter promoted (the manifest keeps its beats); another PM2S run is archived only (the
+    default meter reads pm2s_hos), --force or not; a meter for Beat This!'s beats is again not gated
+    against the PM2S one; an unfinished PM2S run is refused."""
+    from scripts import publish_model as P
+    from tests.test_release import pm2s_run
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        hub = FakeHub(tmp / "hub")
+        runs = tmp / "runs"
+        repo = ["--repo", "me/models", "--runs-dir", str(runs)]
+
+        def manifest():
+            return json.loads((tmp / "hub" / "me/models" / "manifest.json").read_text())
+        bt = meter_run(runs, "meter_bt", {"clean": 0.5, "real": 0.5, "gangqinpu": 0.5})
+        assert P.main(["--run", str(bt)] + repo, hub=hub) == 0
+        assert manifest()["models"]["v2_meter"]["beats"] == {"source": "beat_this", "pm2s_run": None}
+        pmhs = {"tracked": "pm2s", "beat_noise": "configs/beat_noise_pm2s_hos.json"}
+        pm = meter_run(runs, "meter_pmhs", {"clean": 0.9, "real": 0.9, "gangqinpu": 0.9}, seed=1, args=pmhs)
+        assert P.incompatible(pm, "meter") is None
+        nc = meter_run(runs, "meter_nc", {"clean": 0.9, "real": 0.9}, seed=3)   # copied in without its config
+        (nc / "config.json").unlink()
+        assert "no config.json" in P.incompatible(nc, "meter")
+        # better scores, but on PM2S's beats: not compared; archived only
+        assert P.main(["--run", str(pm)] + repo, hub=hub) == 0
+        m = manifest()
+        assert m["models"]["v2_meter"]["source_run"] == "meter_bt" and "meter_pmhs" in m["archive"]
+        # --force: still not, while the pm2s slot does not hold pm2s_hos
+        n = len(hub.commits)
+        assert P.main(["--run", str(pm), "--force"] + repo, hub=hub) == 0
+        assert manifest()["models"]["v2_meter"]["source_run"] == "meter_bt" and len(hub.commits) == n   # archived already
+        # an unfinished PM2S run: refused; pm2s_hos: fills the empty slot (the default meter reads no PM2S)
+        assert P.main(["--run", str(pm2s_run(runs, "pm2s_half", phase="training"))] + repo, hub=hub) == 1
+        hos = pm2s_run(runs, "pm2s_hos")
+        assert P.kind_of(hos) == "pm2s"
+        # a PM2S run copied in from another account with best.pt alone: known by its weights, publishable
+        bare = runs / "pm2s_bare"
+        bare.mkdir()
+        shutil.copy(hos / "best.pt", bare / "best.pt")
+        assert P.kind_of(bare) == "pm2s" and P.incompatible(bare, "pm2s") is None
+        assert P.kind_of(bt) == "meter" and not P.is_pm2s(bt / "best.pt")
+        n = len(hub.commits)
+        assert P.main(["--run", str(bare), "--dry-run"] + repo, hub=hub) == 0 and len(hub.commits) == n
+        assert P.main(["--run", str(hos)] + repo, hub=hub) == 0
+        m = manifest()
+        assert m["models"]["pm2s"]["source_run"] == "pm2s_hos" and m["release"].endswith("-pm2s-pm2s_hos")
+        files = hub.commits[-1][1]
+        assert {"pm2s/model.pt", "pm2s/config.json", "runs/pm2s_hos/model.pt", "runs/pm2s_hos/status.json"} <= set(files)
+        assert (tmp / "hub" / "me/models" / "pm2s" / "model.pt").read_bytes() == (hos / "best.pt").read_bytes()
+        # now the meter for its beats: --force promotes it, its beats kept
+        assert P.main(["--run", str(pm), "--force"] + repo, hub=hub) == 0
+        m = manifest()
+        assert m["models"]["v2_meter"]["source_run"] == "meter_pmhs"
+        assert m["models"]["v2_meter"]["beats"] == {"source": "pm2s", "pm2s_run": "pm2s_hos"}
+        # another PM2S run: archived only, --force or not; pm2s_hos again: nothing to do
+        x = pm2s_run(runs, "pm2s_x")
+        for extra in ([], ["--force"]):
+            assert P.main(["--run", str(x)] + extra + repo, hub=hub) == 0
+            assert manifest()["models"]["pm2s"]["source_run"] == "pm2s_hos" and "pm2s_x" in manifest()["archive"]
+        assert "reads the beats of PM2S pm2s_hos" in P.beats_block("pm2s", x, manifest()["models"])
+        n = len(hub.commits)
+        assert P.main(["--run", str(hos)] + repo, hub=hub) == 0 and len(hub.commits) == n
+        # a meter for Beat This!'s beats against the PM2S default: not compared, --force promotes it
+        bt2 = meter_run(runs, "meter_bt2", {"clean": 0.99, "real": 0.99, "gangqinpu": 0.99}, seed=2)
+        assert P.main(["--run", str(bt2)] + repo, hub=hub) == 0
+        assert manifest()["models"]["v2_meter"]["source_run"] == "meter_pmhs"
+        assert P.main(["--run", str(bt2), "--force"] + repo, hub=hub) == 0
+        assert manifest()["models"]["v2_meter"]["source_run"] == "meter_bt2"
+        # with a meter that reads no PM2S as the default, another PM2S run may replace pm2s_hos (with --force)
+        assert P.main(["--run", str(x), "--force"] + repo, hub=hub) == 0
+        assert manifest()["models"]["pm2s"]["source_run"] == "pm2s_x"
 
 
 def test_labeller_scores():

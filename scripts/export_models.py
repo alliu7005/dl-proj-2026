@@ -8,6 +8,11 @@ sha256 sums, and the model card. Then loads the release the way the demo does, t
     python scripts/export_models.py --seq2seq outputs/runs/sf_base_reg_cab   # another run for one model
     python scripts/export_models.py --no-seq2seq        # v2 only
 
+PM2S (models/pm2s/, --pm2s): scripts/train_pm2s.py's best.pt is a plain state dict, already without an
+optimizer: copied as it is, with its run's config.json naming the run (what src/pipeline.py pm2s_run_of
+reads; written from the folder's name when a run copied in from elsewhere has only best.pt). The check refuses a release whose meter model was trained for another tracker's beats, or
+other PM2S weights, than the release holds (src/pipeline.py meter_beats).
+
 The vocabulary for each model is the one it was trained with: its run folder's vocab.json if it has
 one (train_model.py / train_labeller.py keep it since 2026-11-23), else the first --vocab candidate
 that fits the checkpoint (a seq2seq model: as many tokens as it has outputs; the labeller: as many
@@ -52,6 +57,24 @@ def slim(src: Path, dst: Path) -> dict:
             "params": int(sum(v.numel() for v in out["model"].values() if hasattr(v, "numel")))}
 
 
+def slim_pm2s(run: Path, dst: Path) -> dict:
+    """A PM2S run's best.pt (a plain state dict, scripts/train_pm2s.py) copied as it is, once it loads
+    into PM2S's model; its best step from status.json."""
+    import torch
+
+    from src.pm2s_beats import _model
+    sd = torch.load(run / "best.pt", map_location="cpu", weights_only=True)
+    _model().load_state_dict(sd)          # PM2S's model, or a clear error
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(run / "best.pt", dst)
+    try:
+        st = json.loads((run / "status.json").read_text())
+    except (OSError, ValueError):
+        st = {}
+    return {"step": st.get("step"), "best_step": st.get("best_step"),
+            "params": int(sum(v.numel() for v in sd.values() if hasattr(v, "numel")))}
+
+
 def fits(vocab_path: Path, kind: str, cfg) -> bool:
     """Whether a vocab.json is the one a checkpoint was trained with (as far as its shape shows)."""
     from src.preprocessing.vocab import Vocab
@@ -85,9 +108,14 @@ def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | No
     dst = out / name
     if dst.exists():
         shutil.rmtree(dst)
-    info = slim(ck, dst / "model.pt")
+    info = slim_pm2s(run, dst / "model.pt") if kind == "pm2s" else slim(ck, dst / "model.pt")
     extra = {}
-    if (run / "config.json").exists():
+    if kind == "pm2s":   # its config names the run (src/pipeline.py pm2s_run_of): written, as a copied-in run may have none
+        cfg = json.loads((run / "config.json").read_text()) if (run / "config.json").exists() else {}
+        cfg["arch"] = "pm2s_beat"
+        cfg["args"] = {**(cfg.get("args") or {}), "name": run.name}
+        (dst / "config.json").write_text(json.dumps(cfg, indent=1))
+    elif (run / "config.json").exists():
         extra["config.json"] = run / "config.json"
     if kind in ("seq2seq", "labeller"):
         extra["vocab.json"] = pick_vocab(run, kind, vocabs)
@@ -99,6 +127,9 @@ def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | No
                 extra["feature_stats.json"] = p
                 break
     if kind == "meter":
+        if not (run / "config.json").exists():   # the pipeline reads from it which tracker's beats to give it
+            raise FileNotFoundError(f"{run / 'config.json'} not found: which tracker's beats the meter model "
+                                    "was trained for is unknown (src/pipeline.py meter_beats)")
         d = decode or run / "decode.json"
         if not d.exists():
             raise FileNotFoundError(f"{d}: the meter model's tuned decoder (eval_meter.py --tune) not found")
@@ -111,15 +142,25 @@ def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | No
 
 
 def check(out: Path, names) -> dict:
-    """Load the release as the demo does (CPU): v2 = labeller + meter, seq2seq on its own."""
+    """Load the release as the demo does (CPU): v2 = labeller + meter on the beats of its own tracker
+    (PM2S with the release's weights; refused when they are not the ones the meter was trained for),
+    seq2seq on its own."""
     from src.pipeline import ScorePipeline, V2Pipeline
     seen = {}
     if {"v2_labeller", "v2_meter"} <= set(names):
+        pm2s = out / "pm2s" / "model.pt"
         pipe = V2Pipeline(out / "v2_labeller" / "model.pt", out / "v2_meter" / "model.pt", device="cpu",
-                          delete_above=DELETE_ABOVE, tidy=TIDY)
+                          delete_above=DELETE_ABOVE, tidy=TIDY, beat_source="auto",
+                          pm2s_weights=pm2s if pm2s.exists() else None)
+        if pipe.beat_warning:
+            raise ValueError(f"the release does not hold the meter model's beats: {pipe.beat_warning} "
+                             "(give the PM2S run it was trained for with --pm2s)")
         seen["v2"] = pipe.info
         if not pipe.decode_cfg.tempo_weight:
             print("note: the meter's decoder has no tempo prior (tempo_weight 0)")
+    if "pm2s" in names:
+        from src.pm2s_beats import PM2SBeats
+        seen["pm2s"] = PM2SBeats(out / "pm2s" / "model.pt").weights
     if "seq2seq" in names:
         seen["seq2seq"] = ScorePipeline(out / "seq2seq" / "model.pt", device="cpu").info
     return seen
@@ -128,8 +169,13 @@ def check(out: Path, names) -> dict:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="models")
-    ap.add_argument("--labeller", default="outputs/runs/nl_base_gn", help="the v2 note labeller's run")
-    ap.add_argument("--meter", default="outputs/runs/meter_v4_gq", help="the v2 meter model's run")
+    ap.add_argument("--labeller", default=str(Path(RELEASE["v2_labeller"]["run"]).parent),
+                    help="the v2 note labeller's run (default: the release's, src/release.py)")
+    ap.add_argument("--meter", default=str(Path(RELEASE["v2_meter"]["run"]).parent),
+                    help="the v2 meter model's run (default: the release's)")
+    ap.add_argument("--pm2s", default=str(Path(RELEASE["pm2s"]["run"]).parent),
+                    help="the PM2S run whose beats the meter model reads (default: the release's, pm2s_hos)")
+    ap.add_argument("--no-pm2s", action="store_true", help="no PM2S (a meter model for Beat This!'s beats)")
     ap.add_argument("--decode", default="",
                     help="the meter's tuned decoder ('' = the meter run's own: meter_v4_gq's has the tempo prior; "
                          "the round-4 release used outputs/runs/meter_v3_tp/decode.json with meter_v3)")
@@ -138,7 +184,7 @@ def main(argv=None):
     ap.add_argument("--vocab", action="append", default=None,
                     help=f"vocab.json candidates when a run has none (repeatable; default: {', '.join(VOCABS)})")
     ap.add_argument("--card", default="docs/model_card.md", help="the model card (models/README.md)")
-    ap.add_argument("--release", default="v2-gangqinpu-meter", help="the release's name, in the manifest")
+    ap.add_argument("--release", default="v2-v6-pm2s", help="the release's name, in the manifest")
     ap.add_argument("--no-check", action="store_true", help="skip loading the release afterwards")
     args = ap.parse_args(argv)
     final = Path(args.out)
@@ -148,6 +194,8 @@ def main(argv=None):
     vocabs = args.vocab or list(VOCABS)
     todo = [("v2_labeller", Path(args.labeller), "labeller", None),
             ("v2_meter", Path(args.meter), "meter", Path(args.decode) if args.decode else None)]
+    if not args.no_pm2s:
+        todo.append(("pm2s", Path(args.pm2s), "pm2s", None))
     if not args.no_seq2seq:
         todo.append(("seq2seq", Path(args.seq2seq), "seq2seq", None))
     out.mkdir(parents=True, exist_ok=True)

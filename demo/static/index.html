@@ -115,7 +115,7 @@
     <div class="options" id="sysopts">
       <span>System</span>
       <div class="seg" id="systems">
-        <label id="sys-v2" title="The bars of the whole piece first (a meter model over Beat This!'s beats), then every note placed in them by the note labeller"><input type="radio" name="system" value="v2"><span>Grid + note labeller (v2)</span></label>
+        <label id="sys-v2" title="The bars of the whole piece first (a meter model over the beats of the notes, tracked by PM2S), then every note placed in them by the note labeller"><input type="radio" name="system" value="v2"><span>Grid + note labeller (v2)</span></label>
         <label id="sys-seq2seq" title="The Scoreformer writes the score window by window, token by token"><input type="radio" name="system" value="seq2seq"><span>Window by window (seq2seq)</span></label>
       </div>
     </div>
@@ -184,7 +184,7 @@
     </div>
   </section>
 
-  <footer>Transkun V2 → performance MIDI → (v2) Beat This! beats → meter model: the bars of the piece → note labeller: every note in them · (seq2seq) Scoreformer, window by window → MusicXML. Everything runs on the machine serving this page.</footer>
+  <footer>Transkun V2 → performance MIDI → (v2) PM2S: the beats of the notes → meter model: the bars of the piece → note labeller: every note in them · (seq2seq) Scoreformer, window by window → MusicXML. Everything runs on the machine serving this page.</footer>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.9.0/build/opensheetmusicdisplay.min.js"></script>

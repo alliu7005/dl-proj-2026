@@ -10,18 +10,21 @@ start the demo brings models/ to the Hugging Face repo's current default (src/re
 scripts/download_models.py update: only when the repo's manifest differs), and checks again every
 --update-every minutes while it runs: a newer default (scripts/publish_model.py promotes a better
 run when its training finishes) is downloaded and swapped in between jobs. Offline, it runs on what
-is there. --no-update: never check. Models given with --labeller / --meter / --ckpt stay as given.
+is there. --no-update: never check. Models given with --labeller / --meter / --pm2s / --ckpt stay as given.
 
 Two systems, chosen per upload on the page (each loaded if its checkpoints exist):
-  v2       (default) the meter model's grid of the whole piece from Beat This!'s beats, then the
-           note labeller on every note (src/pipeline.py V2Pipeline; --labeller, --meter)
+  v2       (default) the meter model's grid of the whole piece from the beats of the tracker it was
+           trained for, then the note labeller on every note (src/pipeline.py V2Pipeline, meter_beats;
+           --labeller, --meter): the release's meter (since 2026-12-03) reads the beats of our
+           retrained PM2S on the transcribed notes (--pm2s; models/pm2s/), a meter for Beat This!'s
+           its beats of the recording
   seq2seq  the Scoreformer writing the score window by window (ScorePipeline; --ckpt), with its
            context modes
 Everything runs in this process (Transkun, Beat This!, the models; on the GPU if there is one, else
 the CPU); the page only uploads the file and shows the result. Jobs run one at a time in a
 background thread; outputs go to outputs/demo/<job id>/ (input, transcription.mid, tokens.txt,
-score.musicxml, score.mid, result.json). Also accepts .mid files (no transcription; v2 tracks the
-beats of the MIDI rendered to audio).
+score.musicxml, score.mid, result.json). Also accepts .mid files (no transcription; v2 takes PM2S's
+beats of its notes, or for a Beat This! meter tracks the MIDI rendered to audio).
 """
 from __future__ import annotations
 
@@ -177,15 +180,23 @@ def load_pipes(paths: dict, vocab, device, tidy: bool, log=print, glissando: boo
                timing_beats: bool = TIMING_BEATS, beat_decode: bool = BEAT_DECODE, two_voices: bool = TWO_VOICES,
                tempo_marks: bool = TEMPO_MARKS, grid_tempo: bool = GRID_TEMPO, swing: bool = SWING,
                one_meter: float | None = ONE_METER, dur_chooser: bool = DUR_CHOOSER) -> dict:
-    """{"v2": V2Pipeline, "seq2seq": ScorePipeline} for the checkpoints that exist."""
+    """{"v2": V2Pipeline, "seq2seq": ScorePipeline} for the checkpoints that exist. v2's beats: the
+    tracker its meter model was trained for (beat_source auto), PM2S with paths["pm2s"] when it
+    exists (else $PM2S_WEIGHTS / PM2S's released weights, and the results say it is not the meter's)."""
     pipes = {}
     if Path(paths["labeller"]).exists() and Path(paths["meter"]).exists():
+        pm2s = paths.get("pm2s")
+        pm2s = pm2s if pm2s and Path(pm2s).exists() else None
         log(f"loading v2: {paths['labeller']} + {paths['meter']} ...")
         pipes["v2"] = V2Pipeline(paths["labeller"], paths["meter"], vocab, device, tidy=tidy, glissando=glissando,
                                  timing_check=timing_check, readable=readable, fix_jumps=fix_jumps,
                                  timing_beats=timing_beats, beat_decode=beat_decode, two_voices=two_voices,
                                  tempo_marks=tempo_marks, grid_tempo=grid_tempo, swing=swing,
-                                 one_meter=one_meter, dur_chooser=dur_chooser)
+                                 one_meter=one_meter, dur_chooser=dur_chooser, beat_source="auto",
+                                 pm2s_weights=pm2s)
+        v2 = pipes["v2"]
+        log(f"v2 beats: {v2.beat_source}" + (f" ({v2.info['pm2s']})" if v2.beat_source == "pm2s" else "")
+            + (f"; WARNING: {v2.beat_warning}" if v2.beat_warning else ""))
     else:
         log(f"no v2 ({paths['labeller']} / {paths['meter']} missing)")
     if Path(paths["ckpt"]).exists():
@@ -197,7 +208,8 @@ def load_pipes(paths: dict, vocab, device, tidy: bool, log=print, glissando: boo
 
 
 def default_paths() -> dict:
-    return {"labeller": default_path("v2_labeller"), "meter": default_path("v2_meter"), "ckpt": default_path("seq2seq")}
+    return {"labeller": default_path("v2_labeller"), "meter": default_path("v2_meter"), "pm2s": default_path("pm2s"),
+            "ckpt": default_path("seq2seq")}
 
 
 def keep_updated(pipes: dict, minutes: float, reload, check=None, sleep=time.sleep, log=print) -> None:
@@ -224,6 +236,8 @@ def main(argv=None):
     ap.add_argument("--ckpt", default=None, help="the seq2seq model (default: the release's)")
     ap.add_argument("--labeller", default=None, help="v2: the note labeller (default: the release's)")
     ap.add_argument("--meter", default=None, help="v2: the meter model (default: the release's)")
+    ap.add_argument("--pm2s", default=None,
+                    help="v2: PM2S's weights, for a meter model trained for PM2S's beats (default: the release's)")
     ap.add_argument("--update-every", type=float, default=60,
                     help="minutes between checks for a newer default on Hugging Face (0 = only at start)")
     ap.add_argument("--no-update", action="store_true", help="never check Hugging Face: models/ as it is")
@@ -253,7 +267,7 @@ def main(argv=None):
     if not args.no_update:
         from scripts.download_models import update
         update(log=log)
-    given = {k: getattr(args, k) for k in ("labeller", "meter", "ckpt") if getattr(args, k)}
+    given = {k: getattr(args, k) for k in ("labeller", "meter", "pm2s", "ckpt") if getattr(args, k)}
     tidy = TIDY and not args.no_tidy
     gliss = GLISSANDO and not args.no_glissando
     rd = READABLE and not args.no_readable
@@ -278,7 +292,7 @@ def main(argv=None):
     for k, p in pipes.items():
         print(f"{k}: {p.info}", flush=True)
     app = create_app(pipes, Path(args.out), args.system)
-    if not args.no_update and args.update_every > 0 and len(given) < 3:
+    if not args.no_update and args.update_every > 0 and len(given) < len(default_paths()):
         def reload():   # only the models not given on the command line come from the release
             return load_pipes(paths(), args.vocab, args.device, tidy, log, gliss, readable=rd, two_voices=tv, **rules(), **tempo)
         threading.Thread(target=keep_updated, args=(pipes, args.update_every, reload), kwargs={"log": log},
