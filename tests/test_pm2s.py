@@ -5,11 +5,15 @@
 No download: the model runs on random weights of its architecture (saved to a temporary file), so
 these check the plumbing, not the beats. Covers the post-processing on known probabilities (the
 gap filling, merged downbeats), the weights' hash check, the tracker's output (sorted, within the
-notes, downbeats flagged on beats), V2Pipeline's beat_source, system_scores.py's --clean-beats pm2s
-/ --real-beats pm2s names and the batch options.
+notes, downbeats flagged on beats), V2Pipeline's beat_source, the beats a meter model was trained for
+(src/pipeline.py meter_beats: the release's meter reads PM2S's, auto gives it them with the release's
+weights, other beats or weights are said), system_scores.py's --clean-beats pm2s / --real-beats pm2s
+names and the batch options.
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -111,6 +115,115 @@ def test_pipeline_beat_source():
         raise AssertionError("unknown beat source should be refused")
     except ValueError as e:
         assert "beat_source" in str(e)
+
+
+def _config(d: Path, **cfg) -> Path:
+    """A run folder with this config.json; its best.pt path (not written)."""
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "config.json").write_text(json.dumps(cfg))
+    return d / "best.pt"
+
+
+def test_meter_beats():
+    """meter_beats reads a meter run's config.json: PM2S's beats when its simulated tracker errors are
+    PM2S's (the weights from the config's record, else the noise file's tag), Beat This!'s otherwise
+    (no config: every meter before PM2S); a second tracker (--aux pm2s) still reads PM2S's weights.
+    pm2s_run_of names PM2S weights by their run (an exported model by its config's name)."""
+    from src.pipeline import meter_beats, pm2s_run_of
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        bt = {"source": "beat_this", "pm2s_run": None}
+        assert meter_beats(tmp / "none" / "best.pt") == bt
+        assert meter_beats(_config(tmp / "a", args={"tracked": "beat_this,beat_this_render", "aux": "none",
+                                                     "beat_noise": "configs/beat_noise.json"})) == bt
+        # the release's meter_v4_gq_pmhs: trained on another account's pm2s_hos
+        assert meter_beats(_config(tmp / "b", args={"tracked": "pm2s", "aux": "none",
+                                                     "beat_noise": "configs/beat_noise_pm2s_hos.json"},
+                                   pm2s={"tag": "hos", "weights": "/elsewhere/outputs/runs/pm2s_hos/best.pt"})) == \
+            {"source": "pm2s", "pm2s_run": "pm2s_hos"}
+        # before the config kept the weights (2026-11-25): from the noise file's name
+        assert meter_beats(_config(tmp / "c", args={"tracked": "pm2s", "beat_noise": "configs/beat_noise_pm2s_ho.json"})) == \
+            {"source": "pm2s", "pm2s_run": "pm2s_ho"}
+        assert meter_beats(_config(tmp / "d", args={"tracked": "pm2s", "beat_noise": "configs/beat_noise_pm2s.json"})) == \
+            {"source": "pm2s", "pm2s_run": "released"}
+        assert meter_beats(_config(tmp / "e", args={"tracked": "beat_this", "aux": "pm2s", "beat_noise": "configs/beat_noise.json"},
+                                   pm2s={"tag": "", "weights": "released"})) == {"source": "beat_this", "pm2s_run": "released"}
+        assert pm2s_run_of(_config(tmp / "runs" / "pm2s_hos", arch="pm2s_beat", args={"name": "pm2s_hos"})) == "pm2s_hos"
+        assert pm2s_run_of(_config(tmp / "models" / "pm2s", arch="pm2s_beat", args={"name": "pm2s_hos"})) == "pm2s_hos"
+        assert pm2s_run_of(tmp / "runs" / "pm2s_x" / "best.pt") == "pm2s_x"          # no config: the folder
+        old = os.environ.pop("PM2S_WEIGHTS", None)
+        try:
+            assert pm2s_run_of(None) == "released"
+            os.environ["PM2S_WEIGHTS"] = str(tmp / "runs" / "pm2s_hos" / "best.pt")
+            assert pm2s_run_of(None) == "pm2s_hos"
+        finally:
+            os.environ.pop("PM2S_WEIGHTS", None)
+            if old is not None:
+                os.environ["PM2S_WEIGHTS"] = old
+
+
+def test_auto_beat_source():
+    """V2Pipeline(beat_source="auto"): a meter model trained for PM2S's beats gets PM2S's beats of the
+    notes, from the weights given; other weights, or Beat This! asked for, are said in the pipeline's
+    beat_warning and in each result's errors (not when the beats are given); a meter for Beat This!
+    keeps Beat This!; the default (beat_this, scoring's) is unchanged."""
+    from tests.test_v2_system import V, make_v2
+    if not V.exists():
+        print("  (skipped: no data/processed/vocab.json)")
+        return
+    from src.pipeline import V2Pipeline
+    from src.preprocessing.performance import load_performance
+    from tests.test_pipeline import make_performance
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        lab, met = make_v2(tmp / "v2")
+        hos = tmp / "runs" / "pm2s_hos"
+        hos.mkdir(parents=True)
+        w = random_weights(hos / "best.pt")
+        other = tmp / "runs" / "pm2s_x"
+        other.mkdir(parents=True)
+        wx = random_weights(other / "best.pt")
+        midi = tmp / "perf.mid"
+        make_performance(midi, n=80)
+        notes, _ = load_performance(midi)
+        times = np.arange(0.3, float(notes[:, 1].max()) + 1.0, 0.5)
+        beats = (times, np.arange(len(times)) % 4 == 0)
+        # a meter for Beat This!'s beats (no config): auto keeps Beat This!, nothing said
+        pipe = V2Pipeline(lab, met, vocab=V, device="cpu", window_notes=48, beat_source="auto", pm2s_weights=w)
+        assert pipe.beat_source == "beat_this" and pipe.beat_warning is None and "pm2s" not in pipe.info
+        # the release's kind: trained for pm2s_hos's beats
+        _config(met.parent, arch="meter", args={"tracked": "pm2s", "aux": "none",
+                                                "beat_noise": "configs/beat_noise_pm2s_hos.json"},
+                pm2s={"tag": "hos", "weights": "/elsewhere/outputs/runs/pm2s_hos/best.pt"})
+        pipe = V2Pipeline(lab, met, vocab=V, device="cpu", window_notes=48, beat_source="auto", pm2s_weights=w)
+        assert pipe.beat_source == "pm2s" and pipe.beat_warning is None, pipe.beat_warning
+        assert pipe.info["pm2s"] == "pm2s_hos" and pipe.info["meter_beats"] == "pm2s"
+        pipe.pm2s_beats(notes)                                   # the weights given are the ones loaded
+        assert pipe._pm2s.weights == str(w)
+        seen = []
+        pipe._pm2s = lambda n: (seen.append(len(n)), beats)[1]   # a stand-in for PM2S: the beats above
+        pipe._tracker = lambda audio, checkpoint: (_ for _ in ()).throw(AssertionError("Beat This! not wanted"))
+        res = pipe.run(midi, tmp / "a")
+        assert seen == [len(notes)] and res.stats["beats"].startswith("PM2S on the notes"), res.stats["beats"]
+        assert not any(e.startswith("beats:") for e in res.errors), res.errors
+        # Beat This! asked for: said, in the result too
+        pipe._tracker = lambda audio, checkpoint: beats
+        res = pipe.run(midi, tmp / "b", beat_source="beat_this")
+        assert res.errors[0].startswith("beats: the meter model was trained for pm2s's beats, not beat_this's"), res.errors
+        assert not any(e.startswith("beats:") for e in pipe.run(midi, tmp / "c", beats=beats).errors)   # given: not said
+        # other PM2S weights: said
+        pipe = V2Pipeline(lab, met, vocab=V, device="cpu", window_notes=48, beat_source="auto", pm2s_weights=wx)
+        assert "pm2s_hos, not pm2s_x" in pipe.beat_warning, pipe.beat_warning
+        pipe._pm2s = lambda n: beats
+        assert pipe.run(midi, tmp / "d").errors[0].startswith("beats: the meter model was trained for the beats of PM2S pm2s_hos")
+        # the default: Beat This! (scoring passes beat_source per run), the meter's said only when it tracks
+        pipe = V2Pipeline(lab, met, vocab=V, device="cpu", window_notes=48)
+        assert pipe.beat_source == "beat_this"
+        try:
+            V2Pipeline(lab, met, vocab=V, device="cpu", beat_source="madmom")
+            raise AssertionError("an unknown beat source is refused")
+        except ValueError as e:
+            assert "beat_source" in str(e)
 
 
 def test_system_names_and_batch_options():

@@ -461,6 +461,14 @@ publishes nothing. By hand, for a run finished before:
 cd ~/scratch/dl-proj-2026 && module load anaconda3 && conda activate dl-proj && python scripts/publish_model.py --run outputs/runs/meter_v4_gq
 ```
 
+**The PM2S release (2026-12-03):** v2 on our retrained PM2S's beats (`docs/experiments.md`, "v6 on
+PM2S's beats"). PM2S's weights have their own folder (`pm2s/`), and a meter model for PM2S's beats is
+made the default only once that folder holds the PM2S run it was trained on, so the order matters:
+`pm2s_hos` first (it fills the empty folder), then `nl_v6` and `meter_v4_gq_pmhs` with `--force` (the
+whole pieces chose them: the gate's component scores do not, `nl_v6`'s onset F1 being 0.002 below
+`nl_gq_mc`'s and the meter's scores being on other beats). Each with `--dry-run` first says what it
+would do. The other v6 runs go up archived only (`--no-promote`: under `runs/`, not served).
+
 To bring the results back (PACE, then Windows):
 
 ```bash

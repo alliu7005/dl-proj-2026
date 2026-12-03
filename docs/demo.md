@@ -13,11 +13,15 @@ At start the demo brings `models/` to the Hugging Face repo's current default. I
 every hour while running (`--update-every <minutes>`; `--no-update` never checks) and swaps a new
 default in between jobs. When it is offline, it runs on what is there.
 
-- **v2 (default):** Beat This! tracks the beats, the meter model decodes the bars and time
+- **v2 (default):** a beat tracker gives the beats, the meter model decodes the bars and time
   signatures of the whole piece from them, and the note labeller places every note in them
-  (`src/pipeline.py V2Pipeline`; `--labeller`, `--meter`). A MIDI upload is rendered to audio for
-  Beat This! (`src/synth.py`); `audio_to_score.py --v2 --beats pm2s` takes the beats from the notes
-  with PM2S instead (`src/pm2s_beats.py`; the web page still uses Beat This!). The page shows the main time signature, the key signature and how
+  (`src/pipeline.py V2Pipeline`; `--labeller`, `--meter`). The tracker is the one the meter model
+  was trained for (`src/pipeline.py meter_beats`, from its `config.json`). Since 2026-12-03 the
+  release's meter (`meter_v4_gq_pmhs`) reads the beats of our retrained PM2S (`models/pm2s/`,
+  `--pm2s`) on the transcribed notes, or on a MIDI upload's notes (`src/pm2s_beats.py`); a meter
+  for Beat This!'s beats gets Beat This!'s of the recording, a MIDI upload rendered to audio first
+  (`src/synth.py`). Other beats than the meter's own are said in the log and the result's errors
+  (`audio_to_score.py --v2 --beats beat_this|pm2s` asks for them). The page shows the main time signature, the key signature and how
   many notes it left out as transcription errors, and where it wrote glissandos. A third or fourth staff is written only when at
   least 2% of the piece's notes are on it (`MIN_EXTRA_STAFF`; in the target scores such staves hold
   28-100% of a piece, or one short passage). Below that the staff is a stray prediction, and its

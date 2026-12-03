@@ -4,7 +4,8 @@ A piano recording in, a written score (MusicXML) out. **Transkun V2** transcribe
 performance MIDI, with the timing, wrong and missing notes of a real transcription. Then one of two
 systems writes the score:
 
-- **v2** decides the metrical grid of the whole piece first: Beat This! tracks the beats, and a
+- **v2** decides the metrical grid of the whole piece first: a beat tracker gives the beats (since
+  2026-12-03 our retrained PM2S, on the transcribed notes; before, Beat This! on the recording), and a
   meter model turns them into bars and time signatures. Then a note labeller places every
   performed note in that grid: position, written length, staff, grace and ornament flags.
 - **seq2seq**, the original plan: a transformer (the Scoreformer) writes score tokens window by
@@ -13,11 +14,14 @@ systems writes the score:
 Both are compared with Beyer & Dai's system (ISMIR 2024), on their test set and with their
 metrics, on clean MIDI and on real recordings.
 
-**Status (2026-11-24, after round 4):** the full system runs end to end in a web demo, and both
-systems' models are on Hugging Face as [dat-dev/scoreformer](https://huggingface.co/dat-dev/scoreformer)
-([model card](docs/model_card.md)). On the headline metric the seq2seq system is still ahead of v2, and
-v2's remaining gap is its rhythm. [docs/handoff.md](docs/handoff.md) covers what works, what
-doesn't, and the options for what to do next.
+**Status (2026-12-03):** the full system runs end to end in a web demo, and both systems' models
+are on Hugging Face as [dat-dev/scoreformer](https://huggingface.co/dat-dev/scoreformer)
+([model card](docs/model_card.md)). v2's release now reads our retrained PM2S's beats with the v6
+labeller (`nl_v6` + `meter_v4_gq_pmhs` + `pm2s_hos`): MUSTER mean 10.12 / 10.39 on ASAP real /
+clean (Beyer & Dai 11.14 / 11.05) and 3.76 / 3.62 on Gangqinpu's recordings / aligned notes (Beyer
+& Dai 8.07 / 7.65); [docs/experiments.md](docs/experiments.md), "v6 on PM2S's beats". The table
+below is the round-4 state (2026-11-24); [docs/handoff.md](docs/handoff.md) covers that state,
+what worked and what did not.
 
 ## Results
 
@@ -69,7 +73,8 @@ Application Control policy has blocked this file"). The way around it that chang
 Windows' security is to run it in WSL: [docs/demo.md](docs/demo.md#windows-files-blocked-by-application-control).
 
 **The demo** runs everything in one process, on the GPU if there is one, else the CPU: Transkun,
-Beat This!, and the system chosen on the page.
+the beat tracker v2's meter model was trained for (PM2S since 2026-12-03), and the system chosen on
+the page.
 - **What the page shows:** the engraved score (OpenSheetMusicDisplay), players for the recording,
   the transcription and the score, and a bar that follows the music. Downloads: MusicXML, the
   score's MIDI, the transcription and the tokens.

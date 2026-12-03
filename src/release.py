@@ -7,6 +7,9 @@ else the training run it came from (outputs/runs/, what a training machine has).
       manifest.json              what each file is, the run it came from, its sha256
       v2_labeller/  model.pt  config.json  vocab.json
       v2_meter/     model.pt  config.json  decode.json    (the tuned decoder, tempo prior included)
+      pm2s/         model.pt  config.json                 (PM2S's beat tracker as we retrained it: the beats a
+                                                         meter model trained for PM2S reads, src/pipeline.py
+                                                         meter_beats; since 2026-12-03)
       seq2seq/      model.pt  config.json  vocab.json  feature_stats.json
 
 scripts/export_models.py makes it from the training runs; scripts/download_models.py fetches it.
@@ -25,15 +28,18 @@ MODELS = Path("models")
 HF_REPO = "dat-dev/scoreformer"
 
 # name -> its file in models/, and the training run's checkpoint used when models/ does not have it.
-# The release's sources (export_models.py defaults) are the round-4 winners (docs/experiments.md,
-# "Fourth round: results"), with the meter model trained with Gangqinpu since 2026-11-26 (sixth
-# round: Gangqinpu's real recordings' time signatures right 0.79 of the time against 0.54, classical
-# meter scores equal); the local fallbacks are what a training machine has.
+# The release's sources (export_models.py defaults; the local fallbacks: what a training machine has):
+# since 2026-12-03 the v6 labeller nl_v6 with round 9's meter model for PM2S's beats, meter_v4_gq_pmhs,
+# on the stably retrained PM2S, pm2s_hos (docs/experiments.md, "v6 on PM2S's beats": 2.4-4.5 MUSTER
+# points better than the Beat This! release on ASAP, 0.6 on Gangqinpu's aligned notes, level on its
+# recordings); before, nl_gq_mc + meter_v4_gq on Beat This!'s beats.
 RELEASE = {
-    "v2_labeller": {"file": "v2_labeller/model.pt", "run": "outputs/runs/nl_base_gn/best.pt",
-                    "what": "v2 note labeller (nl_base_gn)"},
-    "v2_meter": {"file": "v2_meter/model.pt", "run": "outputs/runs/meter_v4_gq/best.pt",
-                 "what": "v2 meter model (meter_v4_gq: trained with Gangqinpu, its tempo-prior decoder)"},
+    "v2_labeller": {"file": "v2_labeller/model.pt", "run": "outputs/runs/nl_v6/best.pt",
+                    "what": "v2 note labeller (nl_v6)"},
+    "v2_meter": {"file": "v2_meter/model.pt", "run": "outputs/runs/meter_v4_gq_pmhs/best.pt",
+                 "what": "v2 meter model (meter_v4_gq_pmhs: trained with Gangqinpu for PM2S's beats, its tempo-prior decoder)"},
+    "pm2s": {"file": "pm2s/model.pt", "run": "outputs/runs/pm2s_hos/best.pt",
+             "what": "PM2S beat tracker (pm2s_hos: retrained without our test pieces)"},
     "seq2seq": {"file": "seq2seq/model.pt", "run": "outputs/runs/sf_base_reg_cab/best.pt",
                 "what": "seq2seq score model (sf_base_reg_cab_c128)"},
 }
