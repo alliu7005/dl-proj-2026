@@ -987,6 +987,7 @@ STAGE=train bash pace/v2_data.sh      # stage 3, the v6 models and whole pieces 
 STAGE=pm2s bash pace/v2_data.sh       # the PM2S arm alone (4 jobs), if stage 3 went in without it
 STAGE=extend bash pace/v2_data.sh     # the meter models early stopping ended too soon: on to their last step (2-3 jobs)
 STAGE=evals bash pace/v2_data.sh      # the whole pieces again, the labellers' beat decoding tuned first (11-13 jobs)
+bash pace/bundle_results.sh > r.tgz   # the scores, paired comparisons, meter evaluations, fine-tune status, queue: one .tgz
 COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it is not a bot
 ```
 
@@ -1036,6 +1037,8 @@ COOKIES=cookies.txt bash pace/v2_data.sh   # if YouTube asks PACE to confirm it 
   `nl_v6_noaria`; each labeller's whole pieces after its own; `mfinal` after them all; a pending
   `bteval` (`pace/v2_btft.sh`, `nl_v6`'s systems on the fine-tuned trackers' beats) made to wait for `mbd`.
 - The current `data/processed` is kept as `data/processed_pre_v6`.
+- To read the results on a laptop without copying terminal output: `pace/bundle_results.sh` writes them as one
+  .tgz to stdout (its header has the PowerShell line: one ssh connection, unpacked under `outputs/pace_pull/`).
 
 To bring the results back:
 
