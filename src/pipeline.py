@@ -277,8 +277,11 @@ def meter_beats(meter_ckpt) -> dict:
 def pm2s_run_of(weights) -> str:
     """The run name of PM2S weights (what meter_beats compares): models/pm2s/model.pt -> its run's
     config.json name (scripts/train_pm2s.py, exported beside it); outputs/runs/<run>/best.pt -> <run>;
-    None -> $PM2S_WEIGHTS's, else "released" (src/pm2s_beats.py default_weights_path)."""
+    None -> $PM2S_WEIGHTS's, else "released" (src/pm2s_beats.py default_weights_path); "released"
+    -> "released" (the published weights, whatever $PM2S_WEIGHTS says)."""
     import os
+    if weights == "released":
+        return "released"
     if weights is None:
         weights = os.environ.get("PM2S_WEIGHTS") or None
         if weights is None:

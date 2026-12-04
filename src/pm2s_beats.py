@@ -47,12 +47,20 @@ MIN_BPM = 40
 IBI_VOCAB = int(4 / RESOLUTION) + 1
 
 
-def default_weights_path() -> Path:
-    """$PM2S_WEIGHTS, else the torch cache ($TORCH_HOME, on PACE on scratch)/pm2s/."""
-    if os.environ.get("PM2S_WEIGHTS"):
-        return Path(os.environ["PM2S_WEIGHTS"])
+RELEASED = "released"   # weights= this: PM2S's published weights, whatever $PM2S_WEIGHTS says (demo --pm2s released)
+
+
+def released_weights_path() -> Path:
+    """Where PM2S's published weights are cached: the torch cache ($TORCH_HOME, on PACE on scratch)/pm2s/."""
     root = Path(os.environ.get("TORCH_HOME") or Path.home() / ".cache" / "torch")
     return root / "pm2s" / "RNNJointBeatModel.pth"
+
+
+def default_weights_path() -> Path:
+    """$PM2S_WEIGHTS, else the published weights (released_weights_path)."""
+    if os.environ.get("PM2S_WEIGHTS"):
+        return Path(os.environ["PM2S_WEIGHTS"])
+    return released_weights_path()
 
 
 def weights_tag() -> str:
@@ -251,13 +259,17 @@ class PM2SBeats:
     """PM2S's beat tracker, loaded once: ``tracker(notes)`` -> (beat times, downbeat flags)."""
 
     def __init__(self, weights: str | Path | None = None, device: str = "cpu", model=None):
-        """``model``: a model in memory instead of a checkpoint (scripts/train_pm2s.py validates
-        with it; left in the mode it is in)."""
+        """``weights``: a checkpoint, RELEASED ("released": PM2S's published weights, downloaded once),
+        or None ($PM2S_WEIGHTS, else the published weights). ``model``: a model in memory instead of a
+        checkpoint (scripts/train_pm2s.py validates with it; left in the mode it is in)."""
         import torch
         if model is not None:
             self.model, self.device, self.weights = model, device, "(in memory)"
             return
-        path = fetch_weights(Path(weights) if weights else default_weights_path())
+        if weights == RELEASED:
+            path = fetch_weights(released_weights_path())
+        else:
+            path = fetch_weights(Path(weights) if weights else default_weights_path())
         self.model = _model()
         self.model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
         self.model.to(device).eval()

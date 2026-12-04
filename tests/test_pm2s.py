@@ -331,5 +331,59 @@ def main():
     print(f"{len(tests)} tests passed")
 
 
+def test_released_weights():
+    """weights="released" (demo/app.py and scripts/audio_to_score.py --pm2s released): PM2S's published
+    weights from the torch cache even when $PM2S_WEIGHTS names others; their run is "released"; a meter
+    model trained for pm2s_hos's beats says it in beat_warning; the demo passes "released" through."""
+    from src.pipeline import V2Pipeline, pm2s_run_of
+    from tests.test_v2_system import V, make_v2
+    old = {k: os.environ.pop(k, None) for k in ("PM2S_WEIGHTS", "TORCH_HOME")}
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        try:
+            os.environ["TORCH_HOME"] = str(tmp / "torch")
+            pub = tmp / "torch" / "pm2s" / "RNNJointBeatModel.pth"
+            pub.parent.mkdir(parents=True)
+            random_weights(pub)                                   # in the cache: no download
+            (tmp / "runs" / "pm2s_hos").mkdir(parents=True)
+            hos = random_weights(tmp / "runs" / "pm2s_hos" / "best.pt")
+            os.environ["PM2S_WEIGHTS"] = str(hos)
+            assert pb.released_weights_path() == pub and pb.default_weights_path() == hos
+            assert pb.PM2SBeats(pb.RELEASED).weights == str(pub)  # not $PM2S_WEIGHTS's
+            assert pb.PM2SBeats(None).weights == str(hos)
+            assert pm2s_run_of("released") == "released" and pm2s_run_of(None) == "pm2s_hos"
+            if not V.exists():
+                print("  (pipeline part skipped: no data/processed/vocab.json)")
+                return
+            lab, met = make_v2(tmp / "v2")
+            _config(met.parent, arch="meter", args={"tracked": "pm2s", "aux": "none",
+                                                    "beat_noise": "configs/beat_noise_pm2s_hos.json"},
+                    pm2s={"tag": "hos", "weights": "/elsewhere/outputs/runs/pm2s_hos/best.pt"})
+            pipe = V2Pipeline(lab, met, vocab=V, device="cpu", window_notes=48, beat_source="auto",
+                              pm2s_weights="released")
+            assert pipe.beat_source == "pm2s" and pipe.info["pm2s"] == "released"
+            assert "PM2S pm2s_hos, not released" in pipe.beat_warning, pipe.beat_warning
+            from tests.test_pipeline import make_performance
+            from src.preprocessing.performance import load_performance
+            make_performance(tmp / "perf.mid", n=40)
+            pipe.pm2s_beats(load_performance(tmp / "perf.mid")[0])
+            assert pipe._pm2s.weights == str(pub)
+            sys.path.insert(0, str(ROOT / "demo"))
+            import app as demo
+            logs = []
+            pipes = demo.load_pipes({"labeller": lab, "meter": met, "pm2s": "released", "ckpt": tmp / "none.pt"},
+                                    V, "cpu", True, log=logs.append)
+            assert pipes["v2"].pm2s_weights == "released" and pipes["v2"].info["pm2s"] == "released"
+            assert any("(released)" in m and "not released" in m for m in logs), logs
+            pipes = demo.load_pipes({"labeller": lab, "meter": met, "pm2s": str(tmp / "missing.pt"), "ckpt": tmp / "none.pt"},
+                                    V, "cpu", True, log=logs.append)
+            assert pipes["v2"].pm2s_weights is None              # a missing file: $PM2S_WEIGHTS, as before
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+
 if __name__ == "__main__":
     main()
