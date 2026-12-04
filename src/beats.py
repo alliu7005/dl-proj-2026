@@ -45,6 +45,7 @@ from .preprocessing.detokenize import parse_tokens
 
 BEAT_FEATURES = ["beat_sin", "beat_cos", "bar_sin", "bar_cos", "log_ibi", "beats_per_bar", "has_beats"]
 N_BEAT_FEATURES = len(BEAT_FEATURES)
+N_POSITION = 2             # position_columns: beats since the first one, and whether the note has a position
 MIN_PAIRS = 4          # aligned notes needed before a window's beat grid is trusted
 GAP = 3.0              # a beat interval longer than this many median periods = no beats there
 MATCH_TOL = 0.07       # seconds: the standard beat-tracking tolerance (F-measure, MIREX)
@@ -218,31 +219,58 @@ def _bar_positions(down: np.ndarray):
     return pos, length
 
 
+def _between(onsets: np.ndarray, times: np.ndarray):
+    """Each onset's beat interval: the beats with one more past each end, the interval's index in them, its length in
+    seconds, how far through it the onset is (0-1), and whether there are beats there at all (not past the ends, not in
+    a hole of more than GAP median periods). None without a usable grid."""
+    if len(times) < 2 or not len(onsets):
+        return None
+    ibi = np.diff(times)
+    med = float(np.median(ibi))
+    if med <= 0:
+        return None
+    bx = np.concatenate([[times[0] - ibi[0]], times, [times[-1] + ibi[-1]]])  # one beat past each end
+    k = np.searchsorted(bx, onsets, side="right") - 1
+    inside = (k >= 0) & (k < len(bx) - 1)
+    k = np.clip(k, 0, len(bx) - 2)
+    span = bx[k + 1] - bx[k]
+    ok = inside & (span > 0) & (span <= GAP * med)
+    return bx, k, span, np.where(ok, (onsets - bx[k]) / np.where(span > 0, span, 1), 0.0), ok
+
+
+def beat_positions(onsets: np.ndarray, times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each onset in beats since ``times[0]``, counted on across bar lines (2.5 = halfway from the third beat to the
+    fourth), and whether it has one: where ``beat_features`` has beats. 0 where it has none. For the encoder's beat
+    rotation (src/scoreformer.py beat_rope)."""
+    onsets, times = np.asarray(onsets, np.float64), np.asarray(times, np.float64)
+    at = _between(onsets, times)
+    if at is None:
+        return np.zeros(len(onsets)), np.zeros(len(onsets), bool)
+    _, k, _, phase, ok = at
+    return np.where(ok, k - 1 + phase, 0.0), ok
+
+
+def position_columns(onsets: np.ndarray, times: np.ndarray) -> np.ndarray:
+    """[N, N_POSITION]: what a beat_rope model's input has after the beat features."""
+    return np.stack(beat_positions(onsets, times), axis=1).astype(np.float32)
+
+
 def beat_features(onsets: np.ndarray, times: np.ndarray, down: np.ndarray) -> np.ndarray:
     """[N, N_BEAT_FEATURES] for notes at ``onsets`` (same time frame as ``times``)."""
     onsets = np.asarray(onsets, np.float64)
     out = np.zeros((len(onsets), N_BEAT_FEATURES), np.float32)
     times = np.asarray(times, np.float64)
     down = np.asarray(down, bool)
-    if len(times) < 2 or not len(onsets):
+    at = _between(onsets, times)
+    if at is None:
         return out
-    ibi = np.diff(times)
-    med = float(np.median(ibi))
-    if med <= 0:
-        return out
-    bx = np.concatenate([[times[0] - ibi[0]], times, [times[-1] + ibi[-1]]])  # one beat past each end
+    bx, k, span, phase, ok = at
     dx = np.concatenate([[False], down, [False]])
     pos, length = _bar_positions(dx)
     if len(np.nonzero(down)[0]) >= 2:  # the extrapolated first beat precedes beat 0
         first = np.nonzero(dx)[0][0]
         if pos[0] < 0 and length[first] > 0:
             pos[0], length[0] = (0 - first) % length[first], length[first]
-    k = np.searchsorted(bx, onsets, side="right") - 1
-    inside = (k >= 0) & (k < len(bx) - 1)
-    k = np.clip(k, 0, len(bx) - 2)
-    span = bx[k + 1] - bx[k]
-    ok = inside & (span > 0) & (span <= GAP * med)
-    phase = np.where(ok, (onsets - bx[k]) / np.where(span > 0, span, 1), 0.0)
     has_bar = ok & (pos[k] >= 0) & (length[k] > 0)
     bar = np.where(has_bar, (pos[k] + phase) / np.where(length[k] > 0, length[k], 1), 0.0)
     out[:, 0] = np.sin(2 * np.pi * phase)

@@ -35,11 +35,12 @@ from pathlib import Path
 # condition -> data split under data/processed (a missing split is skipped, not an error)
 SPLITS = {"clean": "test", "synthetic": "test", "real": "test_transcribed",
           "real_kong": "test_transcribed_kong", "periscope": "test_periscope",
-          "clean_gt_beats": "test", "real_gt_beats": "test_transcribed", "real_no_beats": "test_transcribed"}
+          "clean_gt_beats": "test", "real_gt_beats": "test_transcribed", "real_no_beats": "test_transcribed",
+          "val_real": "val_transcribed"}   # for choosing between models before the test sets are looked at
 # beat source per condition for beat models: sim = ground truth + fitted tracker errors (fixed seed),
 # tracked = Beat This! on the audio, gt = ground truth, none = no beats
 BEATS = {"clean": "sim", "synthetic": "sim", "real": "tracked", "real_kong": "sim", "periscope": "sim",
-         "clean_gt_beats": "gt", "real_gt_beats": "gt", "real_no_beats": "none"}
+         "clean_gt_beats": "gt", "real_gt_beats": "gt", "real_no_beats": "none", "val_real": "tracked"}
 BEAT_ONLY = ("clean_gt_beats", "real_gt_beats", "real_no_beats")  # identical to another condition without beats
 DEFAULT_MODES = "oracle,chained,none,guarded,meter,piece,ts_true,tsearch,tsearch_beat"
 DEFAULT_CONDITIONS = "clean,synthetic,real,real_kong,periscope,clean_gt_beats,real_gt_beats,real_no_beats"

@@ -216,6 +216,12 @@ def main():
                     help="metrical: hide only the tokens that say where in the bar the model thinks it is (time "
                          "signatures, positions), the ones whose errors are copied from window to window; pitches, "
                          "lengths and bar lines stay")
+    ap.add_argument("--pitch-bias", action="store_true",
+                    help="Scoreformer: encoder attention with a learned bias per signed interval between two notes")
+    ap.add_argument("--beat-rope", action="store_true",
+                    help="Scoreformer, with --beats: half of the encoder's rotary positions in beats, half in seconds")
+    ap.add_argument("--alignment-bias", action="store_true",
+                    help="Scoreformer: half of the decoder's cross-attention heads prefer the notes around where the decoder thinks it is")
     ap.add_argument("--beats", action="store_true",
                     help="beat features per note (src/beats.py): ground truth + tracker-like noise in training")
     ap.add_argument("--beat-noise", default="configs/beat_noise.json",
@@ -260,6 +266,7 @@ def main():
     # context notes: a resumed run keeps the inputs it was started with (config.json)
     notes_ctx = {"context_before": args.context_before, "context_after": args.context_after}
     aux_on, beats_on = args.aux_metrical, args.beats
+    switches = {k: getattr(args, k) for k in ("pitch_bias", "beat_rope", "alignment_bias")}
     recorded_noise = None  # a resumed beat run: the tracker errors it started with, as values
     if args.resume and (run / "config.json").exists():
         rec = json.loads((run / "config.json").read_text())
@@ -267,6 +274,10 @@ def main():
         notes_ctx = {k: int(started.get(k, 0)) for k in notes_ctx}
         aux_on = bool(started.get("aux_metrical", False))
         beats_on = bool(started.get("beat_features", False))
+        wrong = [k for k, v in switches.items() if v and not started.get(k, False)]
+        if wrong:
+            raise SystemExit(f"{run} was started without {', '.join('--' + k.replace('_', '-') for k in wrong)}: another --name for another model")
+        switches = {k: bool(started.get(k, False)) for k in switches}
         beat_rec = (rec.get("data") or {}).get("beats") or {}
         if beats_on and beat_rec:  # the same tracker noise and dropout as when it started
             args.beat_noise, args.beat_dropout = beat_rec.get("noise", args.beat_noise), beat_rec.get("dropout", args.beat_dropout)
@@ -274,7 +285,11 @@ def main():
             if beat_rec.get("train_transcribed") in ("tracked", "gt"):  # kept even if the file is gone now
                 args.transcribed_beats = beat_rec["train_transcribed"]
     n_ctx = notes_ctx["context_before"] + notes_ctx["context_after"]
-    notes_ctx_m = {**notes_ctx, "metrical": aux_on}  # dataset arguments
+    if any(switches.values()) and args.arch != "scoreformer":
+        raise SystemExit("--pitch-bias, --beat-rope and --alignment-bias are for --arch scoreformer")
+    if switches["beat_rope"] and not beats_on:
+        raise SystemExit("--beat-rope needs --beats")
+    notes_ctx_m = {**notes_ctx, "metrical": aux_on, "beat_positions": switches["beat_rope"]}  # dataset arguments
     # beats: ground truth + fitted tracker noise; the real transcriptions use the tracker's own beats
     beat_args = real_beat_args = val_beats = val_real_beats = None
     beat_record = None
@@ -405,6 +420,7 @@ def main():
         cfg["beat_features"] = True
     if aux_on:
         cfg["aux_metrical"] = True
+    cfg.update({k: True for k, v in switches.items() if v})
     if args.arch == "score2seq":
         cfg.update(ff=4 * cfg["d_model"], n_heads=max(4, cfg["d_model"] // 32))
     elif args.d_model is not None:
@@ -417,8 +433,8 @@ def main():
             raise SystemExit(f"{run} is a {ck['arch']} run, not {args.arch}")
     model = build_model(args.arch, cfg).to(device)
     n_params = sum(p.numel() for p in model.parameters())
-    decay = [p for n, p in model.named_parameters() if p.dim() >= 2]
-    no_decay = [p for n, p in model.named_parameters() if p.dim() < 2]
+    decay = [p for n, p in model.named_parameters() if p.dim() >= 2 and "pitch_bias" not in n]
+    no_decay = [p for n, p in model.named_parameters() if p.dim() < 2 or "pitch_bias" in n]
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": args.weight_decay},
                              {"params": no_decay, "weight_decay": 0.0}],
                             lr=args.lr, betas=(0.9, 0.98), fused=device.type == "cuda")
@@ -488,10 +504,14 @@ def main():
         src/eval/plan.py leave a run alone until it says "done"). Written atomically."""
         tmp = run / "status.json.tmp"
         tmp.write_text(json.dumps({"phase": phase, "step": step, "total_steps": total_steps, "epoch": epoch,
-                                   "best": best, "best_step": best_step, "stopped_early": stopped_early}))
+                                   "best": best, "best_step": best_step, "stopped_early": stopped_early, **speed}))
         os.replace(tmp, run / "status.json")
 
     log_path = run / "log.csv"
+    # this job's GPU, peak memory and training speed (validation left out), in status.json
+    speed = {"gpu": torch.cuda.get_device_name()} if device.type == "cuda" else {}
+    notes_seen = torch.zeros((), device=device)
+    windows_seen, no_position, train_s = 0, torch.zeros((), device=device), 0.0
     model.train()
     t0 = t_int = time.time()
     tok_int, wait_int, run_loss, n_loss, micro = 0, 0.0, 0.0, 0, 0
@@ -546,6 +566,10 @@ def main():
                 if aux is not None:
                     loss = loss + args.aux_weight * aux_loss(aux, b["downbeat"], b["phase"])
                 (loss / args.grad_accum).backward()
+                notes_seen += b["note_mask"].sum()
+                if switches["beat_rope"]:   # windows the encoder reads by seconds alone (no beats, or a hole in them)
+                    no_position += ((b["notes"][..., -1] < 0.5) & b["note_mask"]).any(1).sum()
+                    windows_seen += len(b["notes"])
                 run_loss += loss.item()
                 n_loss += 1
                 tok_int += int(b["loss_mask"].sum())
@@ -561,11 +585,20 @@ def main():
                 step += 1
                 if step % 100 == 0:
                     el = time.time() - t_int
+                    train_s += el
                     print(f"step {step}/{total_steps} ep {epoch} loss {run_loss / n_loss:.4f} lr {lr_at(step):.2e} "
                           f"| {tok_int / el:.0f} tok/s, waiting for data {100 * wait_int / el:.0f}%", flush=True)
                     t_int, tok_int, wait_int, run_loss, n_loss = time.time(), 0, 0.0, 0.0, 0
                 cool_end = phase == "cooldown" and step >= cool["start"] + cool["steps"]
                 if step % args.eval_every == 0 or step == total_steps or cool_end:
+                    train_s += time.time() - t_int
+                    if train_s > 0:
+                        speed["notes_per_s"] = round(notes_seen.item() / train_s)
+                    if device.type == "cuda":
+                        speed["peak_gb"] = round(torch.cuda.max_memory_allocated() / 2 ** 30, 2)
+                    if windows_seen:
+                        speed["windows_without_beat_positions"] = round(no_position.item() / windows_seen, 4)
+                        print(f"  {speed['windows_without_beat_positions']:.1%} of the training windows read by seconds alone", flush=True)
                     res = evaluator.run(model, device, amp, args.batch_size, weights)
                     res.update(step=step, epoch=epoch, lr=lr_at(step), minutes=round((time.time() - t0) / 60, 1))
                     new = not log_path.exists()

@@ -210,6 +210,8 @@ def main():
     # context notes the model was trained with (src/dataset.py); 0 for older checkpoints
     ctx = {k: int(getattr(cfg, k, 0)) for k in ("context_before", "context_after")}
     beat_model = bool(getattr(cfg, "beat_features", False))
+    if getattr(cfg, "beat_rope", False):
+        ctx["beat_positions"] = True
     beat_noise = BeatNoise.from_json(args.beat_noise) if beat_model and Path(args.beat_noise).exists() else None
 
     def beat_args(cond):

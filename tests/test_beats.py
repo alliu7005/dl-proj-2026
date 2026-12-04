@@ -115,6 +115,28 @@ def test_features():
     assert np.all(beat_features(on, np.zeros(0), np.zeros(0, bool)) == 0)
 
 
+def test_positions():
+    """Continuous beat positions (the encoder's beat rotation, --beat-rope)."""
+    from src.beats import beat_positions
+    t, d = grid()
+    on = np.array([1.0, 1.25, 3.0, 3.1, 0.6, 6.75])
+    pos, ok = beat_positions(on, t)
+    assert ok.all() and np.allclose(pos, [0, 0.5, 4, 4.2, -0.8, 11.5])       # counts on across bar lines (beat 4, 8)
+    slow, ok2 = beat_positions(on * 1.7, t * 1.7)                            # a uniform stretch changes nothing
+    assert ok2.all() and np.allclose(slow, pos)
+    rub = np.cumsum(np.concatenate([[1.0], 0.5 * (1 + 0.1 * np.sin(np.arange(len(t) - 1)))]))
+    p2, _ = beat_positions(rub[:-1] + np.diff(rub) / 2, rub)                 # halfway through each beat, whatever its length
+    assert np.allclose(p2, np.arange(len(rub) - 1) + 0.5)
+    for times in (np.zeros(0), np.array([1.0]), np.array([1.0, 1.0])):       # no usable grid
+        pos, ok = beat_positions(on, times)
+        assert not ok.any() and (pos == 0).all()
+    gap = np.concatenate([t[:10], t[10:] + 20])                              # the same rules as the beat features'
+    q = np.concatenate([on, [t[9] + 5, 30.0, 300.0]])
+    for times in (t, gap):
+        assert np.array_equal(beat_positions(q, times)[1], beat_features(q, times, d)[:, 6] == 1)
+    assert len(beat_positions(np.zeros(0), t)[0]) == 0
+
+
 EXACT = dict(p_double=0, p_half=0, p_offbeat=0, miss=0, extra=0, offset=0, jitter=0, down_hit=1.0, down_half=0.0,
              down_other=0.0, down_extra=0.0)
 
@@ -437,6 +459,9 @@ def test_dataset():
         a, b = plain[i], gt[i]
         assert torch.equal(a["notes"], b["notes"][:, :8]) and torch.equal(a["target"], b["target"])
         assert b["notes"].shape[1] == 15 and b["notes"][:, -1].mean() > 0.9
+    kw = dict(beats="gt", context_before=32, context_after=16)   # beat positions: two more columns, the rest as it was
+    a, b = ScoreSegmentDataset(str(D / "test"), V, **kw)[7], ScoreSegmentDataset(str(D / "test"), V, beat_positions=True, **kw)[7]
+    assert b["notes"].shape[1] == 19 and torch.equal(a["notes"], b["notes"][:, :17])
     none = ScoreSegmentDataset(str(D / "test"), V, beats="none")[0]
     assert none["notes"].shape[1] == 15 and (none["notes"][:, 8:] == 0).all()
     # tempo augmentation scales notes and beats together: the phases stay, the beat period follows
@@ -567,6 +592,13 @@ def test_pipeline_beats():
         f = pipe.features(wins[1]).numpy()
         assert f.shape[1] == 15 and f[:, -1].mean() > 0.9  # every note between two beats
         assert np.allclose(pipe.features({**wins[1], "beat_t": np.zeros(0), "beat_d": np.zeros(0, bool)}).numpy()[:, 8:], 0)
+        # a --beat-rope model gets the positions too, from the same beats and notes as its features
+        from src.beats import beat_positions
+        pr = ScorePipeline(make_checkpoint(tmp, n_features=15, beat_features=True, beat_rope=True), device="cpu", window_notes=WINDOW)
+        g = pr.features(wins[1]).numpy()
+        want, ok = beat_positions(wins[1]["notes"][:, 1], wins[1]["beat_t"])
+        assert g.shape[1] == 17 and np.array_equal(g[:, :15], f) and np.allclose(g[:, 15], want) and np.array_equal(g[:, 16] == 1, ok)
+        assert pr.run(midi, tmp / "r", mode="guarded").tokens is not None                    # and without beats
         # audio input: Beat This! (stand-in) runs after transcription
         calls = fake_beat_this(t, t[::4])
         try:

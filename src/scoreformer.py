@@ -20,6 +20,13 @@ Decoder
     limit), causal self-attention + cross-attention to the notes, SwiGLU feed-forward, pre-norm.
   * Tied input/output embeddings; KV-cached greedy decoding.
 
+Three switches, off by default (pace/attention.sh compares them), each leaving everything else as it is:
+  * ``pitch_bias``: encoder attention adds a learned number per layer, head and signed interval between two notes.
+  * ``beat_rope``: half of the encoder's rotary pairs turn with the note's position in beats instead of seconds. Needs
+    two more input columns (src/beats.py position_columns); a window with a note without a position keeps all seconds.
+  * ``alignment_bias``: each decoder layer guesses where in the window it is and half of the cross-attention heads
+    prefer the notes played around there. Soft: nothing is forbidden, going back is allowed.
+
 Sizes (``PRESETS``): small ~8M, base ~45M, large ~133M parameters (vocab 621).
 """
 from __future__ import annotations
@@ -62,6 +69,9 @@ class ScoreformerConfig:
     context_after: int = 0        # ... and after it (0 = none)
     aux_metrical: bool = False    # auxiliary head: each note's downbeat / beat phase (src/metrical.py)
     beat_features: bool = False   # + per-note beat features (src/beats.py): n_features + 7
+    pitch_bias: bool = False      # the attention switches (module docstring)
+    beat_rope: bool = False       # input: n_features + 2 columns, the last two are not embedded
+    alignment_bias: bool = False
 
     def to_dict(self):
         return asdict(self)
@@ -83,6 +93,44 @@ def rope_angles(pos: torch.Tensor, inv_freq: torch.Tensor) -> tuple[torch.Tensor
     2pi/20ms reach ~20k rad, far beyond bf16 precision); ``rope`` casts the result."""
     ang = pos.float()[..., None] * inv_freq.float()
     return ang.cos()[:, None], ang.sin()[:, None]
+
+
+def pitch_intervals(pitch: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """MIDI pitch [B,N], real notes [B,N] -> [B,N,N] index of the interval query minus key: 87 = unison, 99 = the
+    query an octave above, 0..174. Any valid index where a note is padding."""
+    p = torch.where(mask, pitch, torch.zeros_like(pitch)).round().long()
+    return (p[:, :, None] - p[:, None, :]).clamp(-87, 87) + 87
+
+
+def window_times(onset: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Onset seconds -> 0 (the window's first note) to 1 (its last); 0 for padding and when all are at once."""
+    inf = float("inf")
+    lo = onset.masked_fill(~mask, inf).amin(1, keepdim=True)
+    span = onset.masked_fill(~mask, -inf).amax(1, keepdim=True) - lo
+    t = (onset - lo) / span.clamp(min=1e-3)
+    return torch.where(mask & (span > 1e-3), t, torch.zeros_like(t))
+
+
+class AlignmentBias(nn.Module):
+    """Added to the cross-attention scores: each decoder position's guess of where in the window it is (0-1), and for
+    the first half of the heads -g ((note time - guess) / WIDTH)^2, g > 0 learned per head."""
+    WIDTH = 0.15
+
+    def __init__(self, d: int, h: int):
+        super().__init__()
+        self.h, self.local = h, h // 2
+        self.center = nn.utils.skip_init(nn.Linear, d, 1)     # skip_init: the arms keep the same random numbers
+        nn.init.zeros_(self.center.weight)
+        nn.init.zeros_(self.center.bias)
+        self.raw_g = nn.Parameter(torch.full((self.local,), math.log(math.expm1(0.01))))
+
+    def forward(self, x, mem_time, mem_mask):
+        """x [B,T,D], mem_time [B,N], mem_mask [B,1,1,N] -> [B,H,T,N]."""
+        c = torch.sigmoid(self.center(x).float())                                 # [B,T,1]
+        far = ((mem_time.float()[:, None] - c) / self.WIDTH).square()[:, None]    # [B,1,T,N]
+        near = -F.softplus(self.raw_g.float())[None, :, None, None] * far
+        free = torch.zeros_like(far).expand(-1, self.h - self.local, -1, -1)
+        return torch.cat([near, free], 1).masked_fill(~mem_mask, float("-inf"))
 
 
 class SwiGLU(nn.Module):
@@ -127,6 +175,8 @@ class Attention(nn.Module):
     def self_attn(self, x, cos, sin, mask=None, causal=False, cache=None):
         q, k, v = (self._split(t) for t in self.qkv(x).chunk(3, dim=-1))
         q, k = rope(q, cos, sin), rope(k, cos, sin)
+        if mask is not None and mask.is_floating_point():
+            mask = mask.to(q.dtype)
         if cache is not None:
             k, v = torch.cat([cache[0], k], dim=2), torch.cat([cache[1], v], dim=2)
         p = self.p if self.training else 0.0
@@ -136,7 +186,10 @@ class Attention(nn.Module):
 
     def cross_attn(self, x, mem_kv, mem_mask):
         p = self.p if self.training else 0.0
-        a = F.scaled_dot_product_attention(self._split(self.q(x)), *mem_kv, attn_mask=mem_mask, dropout_p=p)
+        q = self._split(self.q(x))
+        if mem_mask.is_floating_point():
+            mem_mask = mem_mask.to(q.dtype)
+        a = F.scaled_dot_product_attention(q, *mem_kv, attn_mask=mem_mask, dropout_p=p)
         return self.o(self._merge(a))
 
 
@@ -147,8 +200,12 @@ class EncoderLayer(nn.Module):
         self.attn = Attention(c.d_model, c.n_heads, c.dropout)
         self.ff = SwiGLU(c.d_model, c.ff, c.dropout)
         self.drop = nn.Dropout(c.dropout)
+        self.pitch_bias = nn.Parameter(torch.zeros(c.n_heads, 175)) if c.pitch_bias else None
 
-    def forward(self, x, cos, sin, mask):
+    def forward(self, x, cos, sin, mask, intervals=None):
+        if self.pitch_bias is not None:
+            bias = F.embedding(intervals, self.pitch_bias.float().t())             # [B,N,N,H]
+            mask = bias.permute(0, 3, 1, 2).masked_fill(~mask, float("-inf"))
         x = x + self.drop(self.attn.self_attn(self.n1(x), cos, sin, mask=mask)[0])
         return x + self.drop(self.ff(self.n2(x)))
 
@@ -161,12 +218,16 @@ class DecoderLayer(nn.Module):
         self.cross = Attention(c.d_model, c.n_heads, c.dropout, cross=True)
         self.ff = SwiGLU(c.d_model, c.ff, c.dropout)
         self.drop = nn.Dropout(c.dropout)
+        self.align = AlignmentBias(c.d_model, c.n_heads) if c.alignment_bias else None
 
-    def forward(self, x, cos, sin, mem_kv, mem_mask, self_mask=None, cache=None):
+    def forward(self, x, cos, sin, mem_kv, mem_mask, self_mask=None, cache=None, mem_time=None):
         a, kv = self.self_attn.self_attn(self.n1(x), cos, sin, mask=self_mask, causal=self_mask is None,
                                          cache=cache)
         x = x + self.drop(a)
-        x = x + self.drop(self.cross.cross_attn(self.n2(x), mem_kv, mem_mask))
+        h = self.n2(x)
+        if self.align is not None:
+            mem_mask = self.align(h, mem_time, mem_mask)
+        x = x + self.drop(self.cross.cross_attn(h, mem_kv, mem_mask))
         return x + self.drop(self.ff(self.n3(x))), kv
 
 
@@ -239,12 +300,24 @@ class Scoreformer(nn.Module):
         # decoder = token index (the usual base 10000)
         periods = torch.logspace(math.log10(c.time_min_period), math.log10(c.time_max_period), dh // 2)
         self.register_buffer("time_freq", 2 * math.pi / periods, persistent=False)
+        if c.beat_rope:    # half the pairs keep their period in seconds (both ends kept); the others turn with the beats
+            if not c.beat_features:
+                raise ValueError("beat_rope needs beat_features")
+            seconds = torch.linspace(0, dh // 2 - 1, dh // 4).round().long()
+            rest = torch.ones(dh // 2, dtype=torch.bool)
+            rest[seconds] = False
+            freq = torch.zeros(dh // 2)
+            freq[rest] = 2 * math.pi / torch.logspace(math.log10(1 / 32), math.log10(128), int(rest.sum()))
+            self.register_buffer("beat_pairs", rest, persistent=False)
+            self.register_buffer("beat_freq", freq, persistent=False)
         self.register_buffer("tok_freq", 1.0 / (10000 ** (torch.arange(0, dh, 2).float() / dh)), persistent=False)
         self._init_weights()
 
     def _init_weights(self):
         n_res = 2 * (self.cfg.enc_layers + self.cfg.dec_layers)
         for name, p in self.named_parameters():
+            if "pitch_bias" in name or ".align." in name:
+                continue                                   # start at no / almost no effect
             if p.dim() == 2:
                 nn.init.normal_(p, std=0.02)
                 if name.endswith(("attn.o.weight", "cross.o.weight", "w3.weight")):
@@ -256,25 +329,42 @@ class Scoreformer(nn.Module):
             self.embed.pitch.weight[0].zero_()
 
     # ---- encoder
+    def rotation(self, onset, position, has_position, note_mask):
+        """cos, sin of the encoder's rotary angles: seconds, and with beat_rope beats for half the pairs, in the windows
+        whose every note has a position."""
+        if not self.cfg.beat_rope:
+            return rope_angles(onset, self.time_freq)
+        ang = onset.float()[..., None] * self.time_freq
+        usable = ((has_position > 0.5) | ~note_mask).all(1)[:, None, None]
+        ang = torch.where(usable & self.beat_pairs, position.float()[..., None] * self.beat_freq, ang)
+        return ang.cos()[:, None], ang.sin()[:, None]
+
     def encode(self, notes, note_mask):
+        """-> (memory [B,N,D], its mask, each note's time in the window 0-1 for alignment_bias, else None)"""
+        position = has_position = None
+        if self.cfg.beat_rope:
+            if notes.shape[-1] != self.cfg.n_features + 2:
+                raise ValueError(f"beat_rope: {self.cfg.n_features} features and 2 columns of beat positions per note, not {notes.shape[-1]}")
+            notes, position, has_position = notes[..., :-2], notes[..., -2], notes[..., -1]
         h, onset = self.embed(notes, note_mask)
-        cos, sin = rope_angles(onset, self.time_freq)
+        cos, sin = self.rotation(onset, position, has_position, note_mask)
         mask = note_mask[:, None, None, :]
+        intervals = pitch_intervals(notes[..., 0], note_mask) if self.cfg.pitch_bias else None
         for layer in self.enc:
-            h = layer(h, cos, sin, mask)
-        return self.enc_norm(h), mask
+            h = layer(h, cos, sin, mask, intervals)
+        return self.enc_norm(h), mask, window_times(onset, note_mask) if self.cfg.alignment_bias else None
 
     # ---- training
     def forward(self, notes, note_mask, dec_in, return_aux: bool = False):
         """Token logits [B,T,V]; with ``return_aux`` also the auxiliary metrical logits [B,N,6]
         (None without the head)."""
-        memory, mm = self.encode(notes, note_mask)
+        memory, mm, mt = self.encode(notes, note_mask)
         T = dec_in.shape[1]
         pos = torch.arange(T, device=dec_in.device)[None].expand(dec_in.shape[0], T)
         h = self.tok_drop(self.tok(dec_in))
         cos, sin = rope_angles(pos, self.tok_freq)
         for layer in self.dec:
-            h, _ = layer(h, cos, sin, layer.cross.memory_kv(memory), mm)
+            h, _ = layer(h, cos, sin, layer.cross.memory_kv(memory), mm, mem_time=mt)
         logits = self.head(self.out_norm(h))
         if return_aux:
             return logits, (self.aux(memory) if self.aux is not None else None)
@@ -293,7 +383,7 @@ class Scoreformer(nn.Module):
         per id, plus a last one for <eos> when the item ended (for scoring candidate outputs)."""
         B, dev = len(prefix), notes.device
         ban = banned.to(dev) if banned is not None else None
-        memory, mm = self.encode(notes, note_mask)
+        memory, mm, mt = self.encode(notes, note_mask)
         mem_kv = [layer.cross.memory_kv(memory) for layer in self.dec]
         Lp = max(len(p) for p in prefix)
         seq = torch.zeros(B, Lp, dtype=torch.long, device=dev)
@@ -308,7 +398,7 @@ class Scoreformer(nn.Module):
         cos, sin = rope_angles(pos, self.tok_freq)
         caches = []
         for layer, kv in zip(self.dec, mem_kv):
-            h, c = layer(h, cos, sin, kv, mm, self_mask=m[:, None])
+            h, c = layer(h, cos, sin, kv, mm, self_mask=m[:, None], mem_time=mt)
             caches.append(c)
         logits = self.head(self.out_norm(h[:, -1]))
         max_new = max(0, min(max_new, self.cfg.max_tokens - int(valid.sum(1).max())))
@@ -334,7 +424,7 @@ class Scoreformer(nn.Module):
             cos, sin = rope_angles(cur[:, None], self.tok_freq)
             sm = valid[:, None, None, :]
             for i, (layer, kv) in enumerate(zip(self.dec, mem_kv)):
-                h, caches[i] = layer(h, cos, sin, kv, mm, self_mask=sm, cache=caches[i])
+                h, caches[i] = layer(h, cos, sin, kv, mm, self_mask=sm, cache=caches[i], mem_time=mt)
             logits = self.head(self.out_norm(h[:, -1]))
         return finish_generation(out, lp, n_out, eos_id)
 
