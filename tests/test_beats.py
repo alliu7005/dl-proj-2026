@@ -137,6 +137,32 @@ def test_positions():
     assert len(beat_positions(np.zeros(0), t)[0]) == 0
 
 
+def test_filled_positions():
+    """--beat-fill: positions counted through the holes the tracker leaves and on past the ends."""
+    from src.beats import beat_positions
+    t, _ = grid()
+    on = np.linspace(t[0] - 0.4, t[-1] + 0.4, 101)
+    want, ok = beat_positions(on, t)
+    assert ok.all() and np.allclose(beat_positions(on, t, fill=True)[0], want)       # nothing missing: the same positions
+    hole = np.delete(t, np.arange(5, 9))                                            # four beats missed, at a steady tempo
+    assert not beat_positions(on, hole)[1].all()
+    pos, ok = beat_positions(on, hole, fill=True)
+    assert ok.all() and np.allclose(pos, want)                                      # as if they had been found
+    far = np.concatenate([on, [t[0] - 1.5, t[-1] + 2.0]])                           # past the ends: on at the end's tempo
+    pos, ok = beat_positions(far, t, fill=True)
+    assert ok.all() and np.allclose(pos[-2:], [-3.0, len(t) - 1 + 4.0])
+    two = np.concatenate([np.arange(8) * 0.5, 3.5 + 4.0 + np.arange(8) * 0.4])      # 4 s between 0.5 s and 0.4 s beats
+    pos, ok = beat_positions(two, two, fill=True)
+    assert ok.all() and pos[8] - pos[7] == 9 and (np.diff(pos) > 0).all()           # 4 / 0.45 = 8.9
+    edge = np.concatenate([[t[0] - 5.0], t])                                        # the hole right at the start
+    pos, ok = beat_positions(np.concatenate([edge[:1] - 0.5, t]), edge, fill=True)
+    assert ok.all() and np.allclose(pos[0], -1) and np.allclose(np.diff(pos[1:]), 1)
+    for times in (np.zeros(0), np.array([1.0]), np.array([1.0, 1.0]), t[:3]):       # no grid, or beats for a few notes only
+        pos, ok = beat_positions(on, times, fill=True)
+        assert not ok.any() and (pos == 0).all()
+    assert len(beat_positions(np.zeros(0), t, fill=True)[0]) == 0
+
+
 EXACT = dict(p_double=0, p_half=0, p_offbeat=0, miss=0, extra=0, offset=0, jitter=0, down_hit=1.0, down_half=0.0,
              down_other=0.0, down_extra=0.0)
 

@@ -220,6 +220,9 @@ def main():
                     help="Scoreformer: encoder attention with a learned bias per signed interval between two notes")
     ap.add_argument("--beat-rope", action="store_true",
                     help="Scoreformer, with --beats: half of the encoder's rotary positions in beats, half in seconds")
+    ap.add_argument("--beat-fill", action="store_true",
+                    help="with --beat-rope: positions counted through the holes between the beats. Without it one note in a "
+                         "hole puts its whole window back to seconds, 61%% of the training windows")
     ap.add_argument("--alignment-bias", action="store_true",
                     help="Scoreformer: half of the decoder's cross-attention heads prefer the notes around where the decoder thinks it is")
     ap.add_argument("--beats", action="store_true",
@@ -266,7 +269,7 @@ def main():
     # context notes: a resumed run keeps the inputs it was started with (config.json)
     notes_ctx = {"context_before": args.context_before, "context_after": args.context_after}
     aux_on, beats_on = args.aux_metrical, args.beats
-    switches = {k: getattr(args, k) for k in ("pitch_bias", "beat_rope", "alignment_bias")}
+    switches = {k: getattr(args, k) for k in ("pitch_bias", "beat_rope", "beat_fill", "alignment_bias")}
     recorded_noise = None  # a resumed beat run: the tracker errors it started with, as values
     if args.resume and (run / "config.json").exists():
         rec = json.loads((run / "config.json").read_text())
@@ -286,10 +289,12 @@ def main():
                 args.transcribed_beats = beat_rec["train_transcribed"]
     n_ctx = notes_ctx["context_before"] + notes_ctx["context_after"]
     if any(switches.values()) and args.arch != "scoreformer":
-        raise SystemExit("--pitch-bias, --beat-rope and --alignment-bias are for --arch scoreformer")
+        raise SystemExit("--pitch-bias, --beat-rope, --beat-fill and --alignment-bias are for --arch scoreformer")
+    if switches["beat_fill"] and not switches["beat_rope"]:
+        raise SystemExit("--beat-fill needs --beat-rope")
     if switches["beat_rope"] and not beats_on:
         raise SystemExit("--beat-rope needs --beats")
-    notes_ctx_m = {**notes_ctx, "metrical": aux_on, "beat_positions": switches["beat_rope"]}  # dataset arguments
+    notes_ctx_m = {**notes_ctx, "metrical": aux_on, "beat_positions": switches["beat_rope"], "beat_fill": switches["beat_fill"]}  # dataset arguments
     # beats: ground truth + fitted tracker noise; the real transcriptions use the tracker's own beats
     beat_args = real_beat_args = val_beats = val_real_beats = None
     beat_record = None

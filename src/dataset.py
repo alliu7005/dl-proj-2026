@@ -351,7 +351,7 @@ class ScoreSegmentDataset(Dataset):
                  context_noise: ContextNoise | None = None, context_before: int = 0, context_after: int = 0,
                  metrical: bool = False, beats: str | None = None, beat_noise: BeatNoise | None = None,
                  beat_dropout: float = 0.0, notelabels: bool = False, piece_balance: bool = False,
-                 exclude_sources: tuple = (), beat_positions: bool = False):
+                 exclude_sources: tuple = (), beat_positions: bool = False, beat_fill: bool = False):
         """``prompt_dropout``: chance (when training, i.e. with noise or augmentation) of hiding the
         prompt, so the model also works without context (first window of a piece, or after a bad
         window). ``feature_stats``: JSON from ``compute_feature_stats`` (written by build_dataset.py
@@ -364,6 +364,7 @@ class ScoreSegmentDataset(Dataset):
         ``beats`` / ``beat_noise`` / ``beat_dropout``: beat features (module docstring); None = off.
         ``beat_positions``: with ``beats``, two more columns after the beat features, each note's position in beats and
         whether it has one (src/beats.py position_columns), from the same beats (for a beat_rope model).
+        ``beat_fill``: positions counted through the holes between the beats (src/beats.py beat_positions ``fill``).
         ``notelabels``: the note labeller's inputs and targets (src/notelabels.py, from the split's
         notelabels.npz made by scripts/build_notelabels.py): the grid features of every note are
         appended to its features (the grid scaled with the tempo augmentation), and the item gets
@@ -387,7 +388,7 @@ class ScoreSegmentDataset(Dataset):
         if beats is not None and beats not in BEAT_SOURCES:
             raise ValueError(f"beats must be one of {BEAT_SOURCES} or None, not {beats!r}")
         self.beats, self.beat_noise, self.beat_dropout = beats, beat_noise, float(beat_dropout)
-        self.beat_positions = bool(beat_positions)
+        self.beat_positions, self.beat_fill = bool(beat_positions), bool(beat_fill)
         if self.beat_positions and (beats is None or notelabels):
             raise ValueError("beat_positions needs beats, and is not for the note labeller")
         # evaluation: also return each item's raw note onsets (window seconds) / pitches and its beat
@@ -658,7 +659,7 @@ class ScoreSegmentDataset(Dataset):
             feats[:, cols] = (feats[:, cols] - mean) / std
         if self.beats is not None:
             feats = np.concatenate([feats, beat_features(notes[:, 1], bt, bd)]
-                                   + ([position_columns(notes[:, 1], bt)] if self.beat_positions else []), axis=1)
+                                   + ([position_columns(notes[:, 1], bt, self.beat_fill)] if self.beat_positions else []), axis=1)
         extra = {}
         if nl is not None:
             from .notelabels import IGNORE, contradicted, grid_features, score_notes, targets, written_spans
@@ -754,12 +755,13 @@ class MixedTrainDataset(Dataset):
                  ornament_oversample: float = 3.0, context_noise: ContextNoise | None = None,
                  context_before: int = 0, context_after: int = 0, metrical: bool = False,
                  beats: dict | None = None, real_beats: dict | None = None, notelabels: bool = False,
-                 piece_balance: bool = False, exclude_sources: tuple = (), beat_positions: bool = False):
+                 piece_balance: bool = False, exclude_sources: tuple = (), beat_positions: bool = False,
+                 beat_fill: bool = False):
         """``beats`` / ``real_beats``: beat arguments of ScoreSegmentDataset (beats, beat_noise,
         beat_dropout) for the clean and the real-transcription part; None = no beat features."""
         ctx = dict(context_noise=context_noise, context_before=context_before, context_after=context_after,
                    metrical=metrical, notelabels=notelabels, piece_balance=piece_balance,
-                   exclude_sources=exclude_sources, beat_positions=beat_positions)
+                   exclude_sources=exclude_sources, beat_positions=beat_positions, beat_fill=beat_fill)
         self.synthetic = ScoreSegmentDataset(clean_dir, vocab_path, noise=noise, augment=augment,
                                              seed=seed, ornament_oversample=ornament_oversample, **ctx,
                                              **(beats or {}))

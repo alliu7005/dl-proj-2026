@@ -24,6 +24,7 @@ Three switches, off by default (pace/attention.sh compares them), each leaving e
   * ``pitch_bias``: encoder attention adds a learned number per layer, head and signed interval between two notes.
   * ``beat_rope``: half of the encoder's rotary pairs turn with the note's position in beats instead of seconds. Needs
     two more input columns (src/beats.py position_columns); a window with a note without a position keeps all seconds.
+    ``beat_fill``: the positions are counted through the holes between the tracked beats, so few windows are without.
   * ``alignment_bias``: each decoder layer guesses where in the window it is and half of the cross-attention heads
     prefer the notes played around there. Soft: nothing is forbidden, going back is allowed.
 
@@ -71,6 +72,7 @@ class ScoreformerConfig:
     beat_features: bool = False   # + per-note beat features (src/beats.py): n_features + 7
     pitch_bias: bool = False      # the attention switches (module docstring)
     beat_rope: bool = False       # input: n_features + 2 columns, the last two are not embedded
+    beat_fill: bool = False       # beat_rope: how its input columns are made (src/beats.py beat_positions); same model
     alignment_bias: bool = False
 
     def to_dict(self):
@@ -300,6 +302,8 @@ class Scoreformer(nn.Module):
         # decoder = token index (the usual base 10000)
         periods = torch.logspace(math.log10(c.time_min_period), math.log10(c.time_max_period), dh // 2)
         self.register_buffer("time_freq", 2 * math.pi / periods, persistent=False)
+        if c.beat_fill and not c.beat_rope:
+            raise ValueError("beat_fill needs beat_rope")
         if c.beat_rope:    # half the pairs keep their period in seconds (both ends kept); the others turn with the beats
             if not c.beat_features:
                 raise ValueError("beat_rope needs beat_features")

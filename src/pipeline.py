@@ -342,7 +342,7 @@ class ScorePipeline(_FrontEnd):
             bt = w.get("beat_t", np.zeros(0))
             f = np.concatenate([f, beat_features(notes[:, 1], bt, w.get("beat_d", np.zeros(0, bool)))], axis=1)
             if getattr(self.cfg, "beat_rope", False):
-                f = np.concatenate([f, position_columns(notes[:, 1], bt)], axis=1)
+                f = np.concatenate([f, position_columns(notes[:, 1], bt, getattr(self.cfg, "beat_fill", False))], axis=1)
         return torch.from_numpy(f[: self.cfg.max_notes])
 
     def prefix(self, prompt: list[str], start: list[str] = ()) -> torch.Tensor:

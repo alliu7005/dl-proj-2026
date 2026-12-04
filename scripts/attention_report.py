@@ -4,14 +4,17 @@
     python scripts/attention_report.py --test     # the frozen choice on the test sets -> outputs/attention/test.md
 
 a0 is the control (sf_base_reg_cab_c128's recipe trained again), a1 pitch bias, a2 beat rotation, a3 alignment bias, a4 all
-three. Arms are ranked by the mean MUSTER error of whole validation pieces from real recordings (lower is better). A piece
+three. a5 and a6 are a2 and a4 with the beat positions counted through the holes between the tracked beats: in a2 and a4 one
+note in a hole puts its whole window back to seconds (61% of the training windows), so a5 and a6 take their places in the
+decision. Arms are ranked by the mean MUSTER error of whole validation pieces from real recordings (lower is better). A piece
 without a score counts as 100 and is counted separately. Differences are over the same performances, averaged over the
 seeds both arms have, with 95% bootstrap intervals over compositions.
 
 Frozen on the way, never on a test set:
-  outputs/attention/best_single   the best of a1-a3, once all five arms have seed 0 (pace/attention.sh seeds trains it again)
-  outputs/attention/choice        once a0, the best single arm and a4 have three seeds: a0, unless the single arm is surely
-                                  better (interval below 0), unless a4 is surely better than that
+  outputs/attention/best_single_fill   the best of a1, a3 and a5, once these, a0 and a6 have seed 0 (pace/attention.sh seeds
+                                       trains it again)
+  outputs/attention/choice             once a0, the best single arm and a6 have three seeds: a0, unless the single arm is
+                                       surely better (interval below 0), unless a6 is surely better than that
 """
 from __future__ import annotations
 
@@ -27,7 +30,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.compare_systems import paired  # noqa: E402
 
-ARMS = {"a0": "control", "a1": "pitch bias", "a2": "beat rotation", "a3": "alignment bias", "a4": "all three"}
+ARMS = {"a0": "control", "a1": "pitch bias", "a2": "beat rotation", "a3": "alignment bias", "a4": "all three",
+        "a5": "beat rotation, holes filled", "a6": "all three, holes filled"}
+SINGLE, ALL = ("a1", "a3", "a5"), "a6"    # what the decision is between, besides a0
 SEEDS = (0, 1, 2)
 VAL, RUNS, OUT = Path("outputs/system_eval_val"), Path("outputs/runs"), Path("outputs/attention")
 PARTS = (("PitchER", "pitch"), ("MissRate", "missing"), ("ExtraRate", "extra"), ("OnsetER", "onset"), ("OffsetER", "offset"))
@@ -91,10 +96,10 @@ def difference(sc: Scores, new: str, old: str, cond: str):
 
 def decide(sc: Scores, best: str) -> tuple[str, list[str]] | None:
     """The simplest arm nothing is surely better than, once three seeds are there; and why."""
-    if not all(sc.has(a, s, "real") for a in ("a0", best, "a4") for s in SEEDS):
+    if not all(sc.has(a, s, "real") for a in ("a0", best, ALL) for s in SEEDS):
         return None
     choice, why = "a0", []
-    for new in (best, "a4"):
+    for new in (best, ALL):
         r, _ = difference(sc, new, choice, "real")
         sure = r["hi"] < 0
         why.append(f"{new} against {choice}: {r['mean']:+.2f} [{r['lo']:+.2f}, {r['hi']:+.2f}], {'surely better' if sure else 'not surely better'}")
@@ -201,7 +206,7 @@ def alignment(arm: str, split: Path, n: int = 24) -> list[str]:
         return []
     src = "tracked" if beats_path(split, "tracked").exists() else "none"
     ds = ScoreSegmentDataset(str(split), str(split.parent / "vocab.json"), context_before=m.cfg.context_before, context_after=m.cfg.context_after,
-                             **({"beats": src, "beat_positions": m.cfg.beat_rope} if m.cfg.beat_features else {}))
+                             **({"beats": src, "beat_positions": m.cfg.beat_rope, "beat_fill": m.cfg.beat_fill} if m.cfg.beat_features else {}))
     b = collate([ds[int(i)] for i in np.unique(np.linspace(0, len(ds) - 1, min(n, len(ds))).astype(int))])
     seen = []
     hooks = [layer.align.center.register_forward_hook(lambda _m, _i, o: seen.append(torch.sigmoid(o[..., 0]).detach())) for layer in m.dec]
@@ -290,24 +295,24 @@ def validation(data: Path) -> list[str]:
             L += ["", f"### By {t}, meter decoding", "", "| windows | arm | " + " | ".join(x for _, x in METRICS) + " |", "|---|---|" + "---|" * len(METRICS)]
             for g, keys in gs:
                 L += [f"| {g} ({len(keys)}) | {a} | " + " | ".join(num(res[a][(t, g)].get(k), "{:.3f}") for k, _ in METRICS) + " |" for a in ARMS if res[a]]
-    for a in ("a3", "a4"):
+    for a in ("a3", "a4", "a6"):
         t = alignment(a, split)
         if t:
             L += ["", f"## What the alignment bias of {a} learned", ""] + t
 
     OUT.mkdir(parents=True, exist_ok=True)
     L += ["", "## Decision", ""]
-    f = OUT / "best_single"
-    if not f.exists() and all(0 in have[a] for a in ARMS):
-        first = {a: float(np.mean(list(sc.errors(a, 0, "real").values()))) for a in ("a1", "a2", "a3")}
+    f = OUT / "best_single_fill"
+    if not f.exists() and all(0 in have[a] for a in ("a0", *SINGLE, ALL)):
+        first = {a: float(np.mean(list(sc.errors(a, 0, "real").values()))) for a in SINGLE}
         f.write_text(min(first, key=first.get) + "\n")
     if not f.exists():
-        return L + ["Nothing yet: seed 0 of every arm is needed."]
+        return L + ["Nothing yet: seed 0 of a0, a1, a3, a5 and a6 is needed (`bash pace/attention.sh`, `bash pace/attention.sh fill`)."]
     best = f.read_text().strip()
-    L.append(f"Best single arm on seed 0: **{best}** ({ARMS[best]}), frozen. a4 against it: {diff_cell(difference(sc, 'a4', best, 'real'))}.")
+    L.append(f"Best single arm on seed 0: **{best}** ({ARMS[best]}), frozen. {ALL} against it: {diff_cell(difference(sc, ALL, best, 'real'))}.")
     got = decide(sc, best)
     if got is None:
-        return L + ["", "**Provisional.** The choice waits for three seeds of a0, " + best + " and a4: `bash pace/attention.sh seeds`"]
+        return L + ["", "**Provisional.** The choice waits for three seeds of a0, " + best + f" and {ALL}: `bash pace/attention.sh seeds`"]
     if not (OUT / "choice").exists():
         (OUT / "choice").write_text(got[0] + "\n")
     L += [""] + [f"- {w}" for w in got[1]] + ["", f"Choice: **{(OUT / 'choice').read_text().strip()}** (the simplest arm nothing is surely better than), frozen. Next: `bash pace/attention.sh test`"]

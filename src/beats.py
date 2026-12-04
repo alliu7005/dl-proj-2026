@@ -238,21 +238,49 @@ def _between(onsets: np.ndarray, times: np.ndarray):
     return bx, k, span, np.where(ok, (onsets - bx[k]) / np.where(span > 0, span, 1), 0.0), ok
 
 
-def beat_positions(onsets: np.ndarray, times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _filled(times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The beats' own numbers, counting the ones missing in each hole of more than GAP median periods (the hole over
+    the median of up to four periods on either side, rounded), and one more beat past each end at the tempo there."""
+    ibi = np.diff(times)
+    hole = ibi > GAP * np.median(ibi)
+
+    def period(i):
+        """around interval i, holes left out"""
+        near = np.concatenate([ibi[:i][~hole[:i]][-4:], ibi[i + 1:][~hole[i + 1:]][:4]])
+        return float(np.median(near[near > 0])) if (near > 0).any() else float(np.median(ibi))
+    steps = np.ones(len(ibi))
+    for i in np.nonzero(hole)[0]:
+        steps[i] = max(1, round(ibi[i] / period(i)))
+    first, last = (ibi[i] / steps[i] if ibi[i] > 0 else period(i) for i in (0, len(ibi) - 1))
+    number = np.concatenate([[0], np.cumsum(steps)])
+    return (np.concatenate([[times[0] - first], times, [times[-1] + last]]),
+            np.concatenate([[-1], number, [number[-1] + 1]]))
+
+
+def beat_positions(onsets: np.ndarray, times: np.ndarray, fill: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Each onset in beats since ``times[0]``, counted on across bar lines (2.5 = halfway from the third beat to the
     fourth), and whether it has one: where ``beat_features`` has beats. 0 where it has none. For the encoder's beat
-    rotation (src/scoreformer.py beat_rope)."""
+    rotation (src/scoreformer.py beat_rope). ``fill``: every note has one, counted through the holes and on past the ends,
+    if at least half of the notes have beats around them; otherwise none has."""
     onsets, times = np.asarray(onsets, np.float64), np.asarray(times, np.float64)
     at = _between(onsets, times)
     if at is None:
         return np.zeros(len(onsets)), np.zeros(len(onsets), bool)
     _, k, _, phase, ok = at
+    if fill:
+        if ok.mean() < 0.5:
+            return np.zeros(len(onsets)), np.zeros(len(onsets), bool)
+        bx, number = _filled(times)
+        pos = np.interp(onsets, bx, number)
+        pos = np.where(onsets < bx[0], -1 - (bx[0] - onsets) / (bx[1] - bx[0]), pos)
+        pos = np.where(onsets > bx[-1], number[-1] + (onsets - bx[-1]) / (bx[-1] - bx[-2]), pos)
+        return pos, np.ones(len(onsets), bool)
     return np.where(ok, k - 1 + phase, 0.0), ok
 
 
-def position_columns(onsets: np.ndarray, times: np.ndarray) -> np.ndarray:
+def position_columns(onsets: np.ndarray, times: np.ndarray, fill: bool = False) -> np.ndarray:
     """[N, N_POSITION]: what a beat_rope model's input has after the beat features."""
-    return np.stack(beat_positions(onsets, times), axis=1).astype(np.float32)
+    return np.stack(beat_positions(onsets, times, fill), axis=1).astype(np.float32)
 
 
 def beat_features(onsets: np.ndarray, times: np.ndarray, down: np.ndarray) -> np.ndarray:

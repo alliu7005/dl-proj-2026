@@ -20,7 +20,9 @@ from scripts import attention_report as R  # noqa: E402
 from tests.batch_env import batch_env  # noqa: E402
 from tests.test_hypotheses import _toy  # noqa: E402
 
-FLAGS = {"a0": (), "a1": ("pitch_bias",), "a2": ("beat_rope",), "a3": ("alignment_bias",), "a4": ("pitch_bias", "beat_rope", "alignment_bias")}
+FLAGS = {"a0": (), "a1": ("pitch_bias",), "a2": ("beat_rope",), "a3": ("alignment_bias",), "a4": ("pitch_bias", "beat_rope", "alignment_bias"),
+         "a5": ("beat_rope", "beat_fill"), "a6": ("pitch_bias", "beat_rope", "beat_fill", "alignment_bias")}
+SWITCHES = ("pitch_bias", "beat_rope", "beat_fill", "alignment_bias")
 
 
 def toy(tmp: Path) -> Path:
@@ -59,7 +61,7 @@ def test_arms_end_to_end():
             assert ("windows_without_beat_positions" in st) == ("beat_rope" in FLAGS[arm])
             ev = json.loads((runs / f"att_{arm}" / "eval_pieces_best.json").read_text())
             assert set(ev) == {"val_real"} and set(ev["val_real"]) == {"oracle", "chained", "guarded", "meter"}
-        same = [{k: v for k, v in c["args"].items() if k not in ("name", "pitch_bias", "beat_rope", "alignment_bias")} for c in cfg.values()]
+        same = [{k: v for k, v in c["args"].items() if k not in ("name", *SWITCHES)} for c in cfg.values()]
         assert all(s == same[0] for s in same)                                   # the arms differ in the switches only
         ref = json.loads((ROOT / "outputs/runs/sf_base_reg_cab_c128/config.json").read_text())["args"] if \
             (ROOT / "outputs/runs/sf_base_reg_cab_c128/config.json").exists() else {}
@@ -68,7 +70,7 @@ def test_arms_end_to_end():
             assert not ref or same[0][k] == ref[k], (k, same[0][k], ref[k])       # the reference's recipe
         for arm, on in FLAGS.items():
             m = cfg[arm]["model"]
-            assert {k for k in ("pitch_bias", "beat_rope", "alignment_bias") if m.get(k)} == set(on) and m["n_features"] == 17
+            assert {k for k in SWITCHES if m.get(k)} == set(on) and m["n_features"] == 17
         assert cfg["a0"]["params"] == cfg["a2"]["params"] < cfg["a1"]["params"]
         # a finished run again: nothing trained; an interrupted one resumes with its switches; a switch it lacks is refused
         status = runs / "att_a4" / "status.json"
@@ -76,8 +78,10 @@ def test_arms_end_to_end():
         assert "nothing to train" in run_arm(tmp, "a4")
         assert json.loads(status.read_text()) == before                          # its speed and memory are still there
         assert "nothing to train" in run_arm(tmp, "a1", extra="--pitch-bias")
+        assert "started without --beat-fill" in run_arm(tmp, "a2", extra="--beat-fill", ok=False)
         assert "started without --beat-rope" in run_arm(tmp, "a1", extra="--beat-rope", ok=False)
-        for bad, msg in (("--beat-rope", "needs --beats"), ("--arch score2seq --beats --pitch-bias", "are for --arch scoreformer")):
+        for bad, msg in (("--beat-rope", "needs --beats"), ("--beats --beat-fill", "needs --beat-rope"),
+                         ("--arch score2seq --beats --pitch-bias", "are for --arch scoreformer")):
             r = subprocess.run([sys.executable, "scripts/train_model.py", "--name", "bad", "--device", "cpu", "--normal-priority", *bad.split()],
                                cwd=tmp, capture_output=True, text=True)
             assert r.returncode and msg in r.stderr, r.stderr[-800:]
@@ -91,7 +95,7 @@ def test_arms_end_to_end():
         # the report reads what the runs wrote (no whole pieces here)
         r = subprocess.run([sys.executable, "scripts/attention_report.py"], cwd=tmp, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
-        assert "| a4 | meter |" in r.stdout and "alignment bias of a3 learned" in r.stdout and "By chords" in r.stdout and "Nothing yet" in r.stdout
+        assert "| a4 | meter |" in r.stdout and "| a6 | meter |" in r.stdout and "alignment bias of a3 learned" in r.stdout and "By chords" in r.stdout and "Nothing yet" in r.stdout
 
 
 def fake_results(root: Path, errors: dict, conds=("real", "clean"), missing=()):
@@ -118,33 +122,33 @@ def fake_results(root: Path, errors: dict, conds=("real", "clean"), missing=()):
 
 def test_report_decisions():
     old = Path.cwd()
-    one = {"a0": 10.0, "a1": 10.5, "a2": 9.0, "a3": 9.5, "a4": 8.0}
+    one = {"a0": 10.0, "a1": 10.5, "a2": 7.0, "a3": 9.5, "a4": 7.5, "a5": 9.0, "a6": 8.0}   # a2 and a4 are reported, not chosen
     with tempfile.TemporaryDirectory() as t:
         try:
             os.chdir(t)
             fake_results(R.VAL, {(a, 0): e for a, e in one.items() if a != "a3"})
             R.main([])
-            assert not (R.OUT / "best_single").exists()                           # an arm is missing: nothing frozen
+            assert not (R.OUT / "best_single_fill").exists()                           # an arm is missing: nothing frozen
             fake_results(R.VAL, {(a, 0): e for a, e in one.items()}, missing={("a1", 0, "real", 3)})
             R.main([])
             text = (R.OUT / "report.md").read_text()
-            assert (R.OUT / "best_single").read_text() == "a2\n" and not (R.OUT / "choice").exists() and "Provisional" in text
+            assert (R.OUT / "best_single_fill").read_text() == "a5\n" and not (R.OUT / "choice").exists() and "Provisional" in text
             assert "1 real, 0 clean" in text                                       # a1's failed piece, as 100
             assert R.Scores(R.VAL).errors("a1", 0, "real")["C/p1/x1.mid"] == 100.0
             d = R.decoding(R.Scores(R.VAL), "a0", 0, "real")
             assert (d["fallbacks"], d["fixes"], d["changes"], d["seconds"]) == (4.0, 2.0, 2.0, 3.0)
-            three = {(a, s): e + 0.1 * s for a, e in one.items() for s in (R.SEEDS if a in ("a0", "a2", "a4") else (0,))}
+            three = {(a, s): e + 0.1 * s for a, e in one.items() for s in (R.SEEDS if a in ("a0", "a5", "a6") else (0,))}
             fake_results(R.VAL, three)
             R.main([])
-            assert (R.OUT / "choice").read_text() == "a4\n"
-            assert R.decide(R.Scores(R.VAL), "a2")[0] == "a4"
-            fake_results(R.VAL, {k: 9.0 if k[0] != "a0" else 10.0 for k in three})    # a4 no better than a2: the simpler one
-            assert R.decide(R.Scores(R.VAL), "a2")[0] == "a2"
+            assert (R.OUT / "choice").read_text() == "a6\n"
+            assert R.decide(R.Scores(R.VAL), "a5")[0] == "a6"
+            fake_results(R.VAL, {k: 9.0 if k[0] != "a0" else 10.0 for k in three})    # a6 no better than a5: the simpler one
+            assert R.decide(R.Scores(R.VAL), "a5")[0] == "a5"
             fake_results(R.VAL, {k: 10.0 for k in three})                             # nothing better: the control
-            assert R.decide(R.Scores(R.VAL), "a2")[0] == "a0"
+            assert R.decide(R.Scores(R.VAL), "a5")[0] == "a0"
             R.main([])
-            assert (R.OUT / "choice").read_text() == "a4\n"                          # frozen
-            fake_results(Path("outputs/system_eval"), {k: v for k, v in three.items() if k[0] in ("a0", "a4")})
+            assert (R.OUT / "choice").read_text() == "a6\n"                          # frozen
+            fake_results(Path("outputs/system_eval"), {k: v for k, v in three.items() if k[0] in ("a0", "a6")})
             R.main(["--test"])
             assert "| real | 20 | 3 |" in (R.OUT / "test.md").read_text()
         finally:
@@ -208,10 +212,17 @@ def test_batch():
         assert all("afterok:101" in by[f"a_a{k}_s0"] and f"attention.sh run a{k} 0" in by[f"a_a{k}_s0b"] for k in range(5))
         assert "afterany:102" in by["a_a0_s0b"] and "afterany:103:105:107:109:111" in by["a_score"] and "--split val" in by["a_prep"]
         assert "system_eval_val" in by["a_score"] and "outputs/system_eval/" not in by["a_score"]        # nothing on the test set
-        assert "best_single" in batch("seeds", ok=False)[1] and "choice" in batch("test", ok=False)[1]
-        (tmp / "outputs/attention/best_single").write_text("a2\n")
+        assert "best_single_fill" in batch("seeds", ok=False)[1] and "choice" in batch("test", ok=False)[1]
+        # the repaired arms: while the first stage's last jobs are queued, and scored after them
+        by, _ = batch("fill")
+        assert list(by) == ["a_prep", "a_a5_s0", "a_a5_s0b", "a_a6_s0", "a_a6_s0b", "a_score", "a_report"]
+        assert "afterok:101" in by["a_a6_s0"] and "afterany:103:105 " in by["a_score"] and by["a_prep"].split("--wrap=")[1].count("--split val") == 1
+        by, _ = batch("fill", queued="w_x 7\na_a3_s0b 91\na_score 92\na_report 93")
+        assert "afterany:103:105:91:92:93 " in by["a_score"]
+        assert "queued or running already" in batch("fill", queued="a_a5_s0 94", ok=False)[1]
+        (tmp / "outputs/attention/best_single_fill").write_text("a5\n")
         by, _ = batch("seeds")
-        assert [j for j in by if not j.endswith("b")] == [f"a_{a}_s{s}" for a in ("a0", "a2", "a4") for s in (1, 2)] + ["a_score", "a_report"]
+        assert [j for j in by if not j.endswith("b")] == [f"a_{a}_s{s}" for a in ("a0", "a5", "a6") for s in (1, 2)] + ["a_score", "a_report"]
         assert "--dependency" not in by["a_a0_s1"] and len(by) == 14
         (tmp / "outputs/attention/choice").write_text("a4\n")
         by, _ = batch("test")

@@ -1492,15 +1492,17 @@ git pull && bash pace/note_beats.sh
 `outputs/note_beats/beats.md` after `n_beats`, `outputs/note_beats/report.md` after `n_report`. A job cut off by its time
 limit: the same command again once none of them is queued.
 
-## Attention changes in the Scoreformer (13 + 14 + 3 jobs, independent of the batches above)
+## Attention changes in the Scoreformer (13 + 7 + 14 + 3 jobs, independent of the batches above)
 
 `pace/attention.sh` trains the seq2seq model with a pitch-interval bias (a1), positions in beats (a2), softly local
-cross-attention (a3) and all three (a4) against a matched control (a0); `docs/experiments.md` has the design. Three
-stages, each after the report of the one before:
+cross-attention (a3) and all three (a4) against a matched control (a0); `docs/experiments.md` has the design. `fill`
+trains a2 and a4 again with repaired beat positions (a5, a6), which the decision uses instead. `fill` may be queued while the
+first stage still runs, the others each after the report of the one before:
 
 ```bash
 git pull && bash pace/attention.sh     # all five, seed 0, ranked on validation -> outputs/attention/report.md
-bash pace/attention.sh seeds           # a0, the best single change and a4, two more seeds -> the same report, the choice
+bash pace/attention.sh fill            # a5 and a6, seed 0 -> the same report
+bash pace/attention.sh seeds           # a0, the best single change and a6, two more seeds -> the same report, the choice
 bash pace/attention.sh test            # the choice and a0 on the test sets -> outputs/attention/test.md
 ```
 

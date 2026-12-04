@@ -474,7 +474,7 @@ when they are right? its `real_gt_beats` against `sf_base_reg_cab`'s) and `sf_ba
 reported in `outputs/compare/` but too small to decide anything (time signature accuracy is 0.000 for
 6 runs, and 0.000 to 0.500 between runs).
 
-### Attention changes in the Scoreformer: design (2026-12-04, no results yet)
+### Attention changes in the Scoreformer: design (2026-12-04, no scores yet)
 
 `pace/attention.sh` tests three changes to the attention, alone and together, each a switch in
 `ScoreformerConfig` and `scripts/train_model.py`. All are off by default, and then the model is the
@@ -486,7 +486,19 @@ old one: `sf_c128_gq30`'s checkpoint loads strictly and gives bit-identical logi
 | a1 | `--pitch-bias` | a learned bias per encoder layer, head and signed pitch interval | staff and pitch? |
 | a2 | `--beat-rope` | half of the encoder's rotary pairs turn with the beat position, the rest with seconds | onsets and lengths? |
 | a3 | `--alignment-bias` | half of the cross-attention heads prefer notes near a predicted place in the window | skips, repeats, retries? |
-| a4 | all three | | better than the best single change? |
+| a4 | `--pitch-bias --beat-rope --alignment-bias` | all three | better than the best single change? |
+| a5 | `--beat-rope --beat-fill` | a2 with the beat positions repaired | as a2 |
+| a6 | a4's and `--beat-fill` | a4 with the same repair | as a4 |
+
+**Why a5 and a6.** In a2 and a4 one note without a beat position puts its whole window back to
+seconds. `status.json` showed that for 61% of the training windows (15% are meant to have no
+beats). On the test splits' inputs: 53-56% of the windows with the training noise, 46% with
+tracked beats, nearly all because the tracker missed a few beats in a row, with typically 5-9% of
+the notes of such a window in the hole. With `--beat-fill` a hole gets as many beats as the tempo
+on either side gives, and the ends go on at their own tempo; only windows where fewer than half of
+the notes have beats around them stay with seconds (about 1% besides the 15%). The seven beat
+features are unchanged. a5 and a6 were added after the validation *losses* of a0-a4 were seen and
+before any whole-piece score was reported; they take the places of a2 and a4 in the decision below.
 
 **The reference.** `c128` is a training setting, not an inference one: 128 context notes before each
 window and 64 after. `sf_base_reg_cab_c128` was trained from scratch in one stage by
@@ -518,15 +530,17 @@ python scripts/train_model.py --name att_<arm> --seed <seed> --epochs 1000 --pat
   piece without a score counts as 100 and is listed. Windows are diagnosed with
   `scripts/evaluate_pieces.py` on `val_real`, because `scripts/evaluate.py` loads only the older
   Score2Seq models; its `oracle` mode is the window-by-window evaluation.
-- **Decision.** One seed of all five arms picks the best single change (provisional); a0, that arm
-  and a4 then get seeds 1 and 2. a0 stays unless the single change is surely better (the 95%
-  bootstrap interval over compositions below zero), and that one stays unless a4 is surely better
+- **Decision.** One seed picks the best single change of a1, a3 and a5 (provisional); a0, that arm
+  and a6 then get seeds 1 and 2. a0 stays unless the single change is surely better (the 95%
+  bootstrap interval over compositions below zero), and that one stays unless a6 is surely better
   than it. The choice is written to `outputs/attention/choice` before any test piece is decoded.
 
-**Limitations.** Five arms cannot separate the changes' pairwise interactions. The best single arm
+**Limitations.** These arms cannot separate the changes' pairwise interactions. The best single arm
 is picked from three on one seed, so its seed 0 result is optimistic. Validation is the data the
-checkpoints are picked on, too. Windows with a note outside the beat grid use seconds only in a2 and
-a4 (the share is in `status.json`). The release's defaults do not change.
+checkpoints are picked on, too. A filled hole's beat count is an estimate: with 3 to 6
+beats in a row removed from the test splits' annotated beats, it is exact in 56-74% of the cases
+and within one beat in 85-92%. The share of windows read
+by seconds alone is in `status.json`. The release's defaults do not change.
 
 ## v2: grid first, then label every note
 

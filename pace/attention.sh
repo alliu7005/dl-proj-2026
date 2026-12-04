@@ -2,7 +2,9 @@
 # Three attention changes in the Scoreformer, alone and together, against a matched control (on the login node from the
 # repo root, after git pull). In this order, each after the report of the one before:
 #   bash pace/attention.sh          a0-a4, seed 0, ranked on validation               13 jobs -> outputs/attention/report.md
-#   bash pace/attention.sh seeds    a0, the best single change and a4, seeds 1 and 2   14 jobs -> the same report, with a choice
+#   bash pace/attention.sh fill     a5 and a6: a2 and a4 with the beat positions repaired, seed 0    7 jobs -> the same report
+#                                   (may be queued while the first stage's last jobs still run)
+#   bash pace/attention.sh seeds    a0, the best single change and a6, seeds 1 and 2   14 jobs -> the same report, with a choice
 #   bash pace/attention.sh test     the frozen choice and a0 on the test sets           3 jobs -> outputs/attention/test.md
 #
 #   arm   flag                                          question
@@ -11,6 +13,10 @@
 #   a2    --beat-rope                                   positions in beats: onsets and lengths better?
 #   a3    --alignment-bias                              softly local cross-attention: fewer skips, repeats, retries?
 #   a4    --pitch-bias --beat-rope --alignment-bias     better than the best single change?
+#   a5    --beat-rope --beat-fill                       a2 as meant: in a2 one note in a hole between the tracked beats puts its
+#                                                       whole window back to seconds, 61% of the training windows
+#   a6    --pitch-bias --beat-rope --beat-fill --alignment-bias    a4 with the same repair
+# a5 and a6 take the places of a2 and a4 in the decision (set before any whole-piece score was reported).
 #
 # Every arm: sf_base_reg_cab_c128's recipe from scratch (its saved config: base size, 128 / 64 context notes, the seven beat
 # features, dropout 0.2, weight decay 0.1, lr 2e-4), same data, same seeds. One difference from that run, the same for all
@@ -31,6 +37,8 @@ arm_flags() {
     a2) echo "--beat-rope" ;;
     a3) echo "--alignment-bias" ;;
     a4) echo "--pitch-bias --beat-rope --alignment-bias" ;;
+    a5) echo "--beat-rope --beat-fill" ;;
+    a6) echo "--pitch-bias --beat-rope --beat-fill --alignment-bias" ;;
     *) echo "unknown arm $1" >&2; return 1 ;;
   esac
 }
@@ -80,7 +88,10 @@ for s in train_transcribed val_transcribed; do
 done
 need data/processed/val_transcribed/report.json "pace/real_asap.sh"
 need configs/beat_noise.json "git pull"
-if squeue -u "$USER" -h -o %j | grep -qE '^a_(prep|a[0-4]|test|score|report)'; then echo "these jobs are queued or running already"; exit 1; fi
+queue=$(squeue -u "$USER" -h -o "%j %i")
+block='^a_(prep|a[0-6]|test|score|report)'
+[ "$STAGE" != fill ] || block='^a_(prep|a[56]|test)'
+if grep -qE "$block" <<< "$queue"; then echo "these jobs are queued or running already"; exit 1; fi
 mkdir -p outputs/attention
 export STEPS
 G=(--gres=gpu:1 "--constraint=${GPUS:-cuda13}")
@@ -104,18 +115,27 @@ report() {  # the validation pieces scored, the report
   echo "outputs/attention/report.md after a_report"
 }
 prep="" ends=""
+prepare() {  # the tests, the labels and the validation inputs (made once)
+  LABELS="for s in train val train_transcribed val_transcribed; do [ -e data/processed/\$s/metrical.npy ] || python scripts/build_metrical.py --splits \$s --workers 8 || exit 1; done"
+  INPUTS="[ -s $V/manifest.json ] || python scripts/system_inputs.py --split val --out $V || exit 1; [ -s $V/beats_synth.npz ] || python scripts/synth_beats.py --manifest $V/manifest.json --out $V/beats_synth.npz --gt data/processed/val --real data/processed/val_transcribed || exit 1"
+  submit a_prep "${G[@]}" -c 8 --mem=64G -t 6:00:00 --wrap="source pace/common.sh; python -m tests.test_scoreformer && python -m tests.test_beats && python -m tests.test_decoding && python -m tests.test_pipeline && python -m tests.test_context_notes && python -m tests.test_training_stop && python -m tests.test_attention || exit 1; $LABELS; $INPUTS"
+  prep=$ID
+}
 case $STAGE in
   screen)
-    LABELS="for s in train val train_transcribed val_transcribed; do [ -e data/processed/\$s/metrical.npy ] || python scripts/build_metrical.py --splits \$s --workers 8 || exit 1; done"
-    INPUTS="[ -s $V/manifest.json ] || python scripts/system_inputs.py --split val --out $V || exit 1; [ -s $V/beats_synth.npz ] || python scripts/synth_beats.py --manifest $V/manifest.json --out $V/beats_synth.npz --gt data/processed/val --real data/processed/val_transcribed || exit 1"
-    submit a_prep "${G[@]}" -c 8 --mem=64G -t 6:00:00 --wrap="source pace/common.sh; python -m tests.test_scoreformer && python -m tests.test_beats && python -m tests.test_decoding && python -m tests.test_pipeline && python -m tests.test_context_notes && python -m tests.test_training_stop && python -m tests.test_attention || exit 1; $LABELS; $INPUTS"
-    prep=$ID
+    prepare
     for a in a0 a1 a2 a3 a4; do trained $a 0; done
     report ;;
+  fill)
+    prepare
+    for a in a5 a6; do trained $a 0; done
+    # the first stage's jobs still in the queue write the same score files: scored after them
+    ends="$ends$(awk '/^a_/ {printf ":%s", $2}' <<< "$queue")"
+    report ;;
   seeds)
-    need outputs/attention/best_single "bash pace/attention.sh, and its report, first"
-    best=$(cat outputs/attention/best_single)
-    for a in a0 "$best" a4; do for s in 1 2; do trained "$a" $s; done; done
+    need outputs/attention/best_single_fill "bash pace/attention.sh and bash pace/attention.sh fill, and their report, first"
+    best=$(cat outputs/attention/best_single_fill)
+    for a in a0 "$best" a6; do for s in 1 2; do trained "$a" $s; done; done
     report ;;
   test)
     need outputs/attention/choice "bash pace/attention.sh seeds, and its report, first"
@@ -127,5 +147,5 @@ case $STAGE in
     submit a_score -c 16 --mem=64G -t 6:00:00 "--dependency=afterany:$ID" --wrap="$BDENV; $SCORE; $SCORE --manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real"
     submit a_report -c 4 --mem=32G -t 1:00:00 "--dependency=afterany:$ID" --wrap="source pace/common.sh; python scripts/attention_report.py --test"
     echo "outputs/attention/test.md after a_report" ;;
-  *) echo "screen (default), seeds or test, not $STAGE"; exit 1 ;;
+  *) echo "screen (default), fill, seeds or test, not $STAGE"; exit 1 ;;
 esac
