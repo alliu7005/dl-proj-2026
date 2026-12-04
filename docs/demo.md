@@ -20,8 +20,10 @@ default in between jobs. When it is offline, it runs on what is there.
   release's meter (`meter_v4_gq_pmhs`) reads the beats of our retrained PM2S (`models/pm2s/`,
   `--pm2s`) on the transcribed notes, or on a MIDI upload's notes (`src/pm2s_beats.py`); a meter
   for Beat This!'s beats gets Beat This!'s of the recording, a MIDI upload rendered to audio first
-  (`src/synth.py`). Other beats than the meter's own are said in the log and the result's errors
-  (`audio_to_score.py --v2 --beats beat_this|pm2s` asks for them). The page shows the main time signature, the key signature and how
+  (`src/synth.py`); a meter for our fine-tuned Beat This!'s (`pace/v2_btft.sh`, `meter_v6_ft`) gets
+  that model's beats the same way (`models/beat_this_ft/`, `--beat-this-ft`; it was trained on its
+  beats of recordings and of renders). Other beats than the meter's own are said in the log and the
+  result's errors (`audio_to_score.py --v2 --beats beat_this|pm2s|beat_this_ft` asks for them). The page shows the main time signature, the key signature and how
   many notes it left out as transcription errors, and where it wrote glissandos. A third or fourth staff is written only when at
   least 2% of the piece's notes are on it (`MIN_EXTRA_STAFF`; in the target scores such staves hold
   28-100% of a piece, or one short passage). Below that the staff is a stray prediction, and its

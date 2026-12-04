@@ -1121,6 +1121,22 @@ To bring the results back:
 cd ~/scratch/dl-proj-2026 && tar czf v2_btft.tgz data/beat_this_ft/export_report.json data/beat_this_ft/pieces.json outputs/beat_this/*/status.json outputs/beat_this/*/metrics.csv outputs/beat_this/bt_ft*/models.json outputs/beat_this/bt_ft*/eval_beats_*.json data/processed/meter/tracked_report*ft*.json outputs/runs/meter_v6_ft*/config.json outputs/runs/meter_v6_ft*/log.csv outputs/runs/meter_v6_ft*/eval_meter.json outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md outputs/system_eval_gangqinpu/results.md outputs/system_eval_gangqinpu/results.json outputs/system_eval_gangqinpu/paired.md slurm-bt*.out slurm-ft*.out 2>/dev/null; ls -la v2_btft.tgz
 ```
 
+**Shipping it, if its whole pieces win** (since 2026-12-04). `btfinal`'s `paired.md` pairs `nl_v6 +
+meter_v6_ft` (and `_ftm`) against the release on PM2S (`v2_nl_v6_meter_v4_gq_pmhs_d95_tidy_bd_pm_rpm_hos`),
+ASAP real and Gangqinpu. If one is better beyond chance on a condition and worse on none, publish
+its tracker, then its meter (on the login node, `hf auth login` once):
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && source pace/common.sh && python scripts/publish_model.py --run outputs/beat_this/bt_ft_full && python scripts/publish_model.py --run outputs/runs/meter_v6_ft --force
+```
+
+(`bt_ftm_full` and `meter_v6_ftm` for the multi-task one.) The tracker goes into the release's
+`beat_this_ft` slot (its `final.ckpt` as `model.pt`; only a model trained on every fold); the meter is
+made the default only once the slot holds its set's model, not even with `--force`. The demo then
+tracks recordings and MIDI uploads (rendered, as the meter was trained) with it (`src/pipeline.py
+meter_beats`: `beat_source` `beat_this_ft`). Clean MIDI is not in `bteval`'s scores. To go back:
+`python scripts/publish_model.py --run outputs/runs/meter_v4_gq_pmhs --force` (the slot then sits unused).
+
 ## 4w. The pilot: every idea at small scale (before 4v)
 
 Before any full-scale run, `pace/v2_pilot.sh` tries each idea for beating the release cheaply, and

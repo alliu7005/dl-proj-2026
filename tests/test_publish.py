@@ -7,8 +7,8 @@ publish hook in pace/v2_jobs.sh).
 The Hub is a stand-in (a folder as the repo, with commits and tags), so nothing leaves the machine.
 Covers: the first run into an empty repo becomes the default; a worse run is archived only; the
 same run again changes nothing; a better one replaces the default (its history kept); --force; a
-meter model trained for another tracker than the released Beat This! or PM2S (our fine-tuned
-one), an unevaluated run, no login refused; PM2S's weights in their slot, and a meter model for
+meter model trained for a tracker the demo does not run, an unevaluated run, no login refused (a
+meter for our fine-tuned Beat This!: tests/test_bt_release.py); PM2S's weights in their slot, and a meter model for
 PM2S's beats promoted only with them; the demo's update downloads only
 when the repo's default changed (and never the archive), survives being offline, and swaps the new
 models in; the batch jobs publish what they finish, PUBLISH=0 nothing.
@@ -146,11 +146,11 @@ def test_publish():
         assert "files changed (decode.json)" in m["history"][-1]["why"]
         assert json.loads((tmp / "hub" / "me/models" / "v2_meter" / "decode.json").read_text())["decode"]["bar_weight"] == 4.0
         assert P.main(["--run", str(b)] + repo, hub=hub) == 0 and len(hub.commits) == n + 1   # and then nothing
-        # refused: trained on our fine-tuned Beat This!'s beats (the demo tracks with the released one or PM2S),
-        # not tuned, not evaluated, not logged in (a meter for PM2S's beats: test_publish_pm2s)
-        ft = meter_run(runs, "meter_ft", {"clean": 0.9, "real": 0.9}, args={"tracked": "beat_this_ft,beat_this_render_ft"})
-        assert P.main(["--run", str(ft)] + repo, hub=hub) == 1
-        assert "another tracker" in P.incompatible(ft, "meter")
+        # refused: trained on a tracker the demo does not run, not tuned, not evaluated, not logged in (a meter
+        # for PM2S's beats: test_publish_pm2s; for our fine-tuned Beat This!'s: tests/test_bt_release.py)
+        mm = meter_run(runs, "meter_mm", {"clean": 0.9, "real": 0.9}, args={"tracked": "madmom"})
+        assert P.main(["--run", str(mm)] + repo, hub=hub) == 1
+        assert "another tracker" in P.incompatible(mm, "meter")
         # the released Beat This! on recordings and renders: the demo's own tracker, accepted
         rb = meter_run(runs, "meter_rb", {"clean": 0.1, "real": 0.1}, args={"tracked": "beat_this,beat_this_render"})
         assert P.incompatible(rb, "meter") is None

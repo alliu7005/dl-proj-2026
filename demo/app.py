@@ -12,21 +12,24 @@ start the demo brings models/ to the Hugging Face repo's current default (src/re
 scripts/download_models.py update: only when the repo's manifest differs), and checks again every
 --update-every minutes while it runs: a newer default (scripts/publish_model.py promotes a better
 run when its training finishes) is downloaded and swapped in between jobs. Offline, it runs on what
-is there. --no-update: never check. Models given with --labeller / --meter / --pm2s / --ckpt stay as given.
+is there. --no-update: never check. Models given with --labeller / --meter / --pm2s / --beat-this-ft / --ckpt
+stay as given.
 
 Two systems, chosen per upload on the page (each loaded if its checkpoints exist):
   v2       (default) the meter model's grid of the whole piece from the beats of the tracker it was
            trained for, then the note labeller on every note (src/pipeline.py V2Pipeline, meter_beats;
            --labeller, --meter): the release's meter (since 2026-12-03) reads the beats of our
            retrained PM2S on the transcribed notes (--pm2s; models/pm2s/), a meter for Beat This!'s
-           its beats of the recording
+           its beats of the recording, a meter for our fine-tuned Beat This!'s that model's beats of the
+           recording (--beat-this-ft; models/beat_this_ft/, since 2026-12-04)
   seq2seq  the Scoreformer writing the score window by window (ScorePipeline; --ckpt), with its
            context modes
 Everything runs in this process (Transkun, Beat This!, the models; on the GPU if there is one, else
 the CPU); the page only uploads the file and shows the result. Jobs run one at a time in a
 background thread; outputs go to outputs/demo/<job id>/ (input, transcription.mid, tokens.txt,
 score.musicxml, score.mid, result.json). Also accepts .mid files (no transcription; v2 takes PM2S's
-beats of its notes, or for a Beat This! meter tracks the MIDI rendered to audio).
+beats of its notes, or for a Beat This! meter, ours or the released one, tracks the MIDI rendered to
+audio: what a meter for our fine-tuned Beat This! was trained on too, beat_this_render_<set>).
 """
 from __future__ import annotations
 
@@ -48,8 +51,8 @@ from fastapi.responses import FileResponse, HTMLResponse  # noqa: E402
 
 from src.pipeline import AUDIO_EXT, MIDI_EXT, MODES, ScorePipeline, V2Pipeline  # noqa: E402
 from src.release import (BEAT_DECODE, DELETE_ABOVE_MIDI, DUR_CHOOSER, FIX_JUMPS, GLISSANDO, GRID_TEMPO,  # noqa: E402
-                         ONE_METER, READABLE, SWING, TEMPO_MARKS, TIDY, TIMING_BEATS, TIMING_CHECK, TWO_VOICES,
-                         default_path)  # the decided rules' defaults; their published verdict: rule_settings
+                         MODELS, ONE_METER, READABLE, RELEASE, SWING, TEMPO_MARKS, TIDY, TIMING_BEATS, TIMING_CHECK,
+                         TWO_VOICES, default_path)  # the decided rules' defaults; their published verdict: rule_settings
 
 MAX_MB = 100
 STAGES = {"transcribe": (0.0, 0.45), "beats": (0.45, 0.5), "grid": (0.5, 0.55), "score": (0.55, 0.95),
@@ -185,7 +188,9 @@ def load_pipes(paths: dict, vocab, device, tidy: bool, log=print, glissando: boo
     """{"v2": V2Pipeline, "seq2seq": ScorePipeline} for the checkpoints that exist. v2's beats: the
     tracker its meter model was trained for (beat_source auto), PM2S with paths["pm2s"] when it
     exists, PM2S's published weights with paths["pm2s"] == "released" (else $PM2S_WEIGHTS / the published
-    weights); weights other than the meter model's are said in the log and in every result's errors."""
+    weights), our fine-tuned Beat This! with paths["beat_this_ft"] when it exists (else the meter's run in
+    outputs/beat_this/); weights other than the meter model's are said in the log and in every result's
+    errors."""
     pipes = {}
     if Path(paths["labeller"]).exists() and Path(paths["meter"]).exists():
         pm2s = paths.get("pm2s")
@@ -196,9 +201,10 @@ def load_pipes(paths: dict, vocab, device, tidy: bool, log=print, glissando: boo
                                  timing_beats=timing_beats, beat_decode=beat_decode, two_voices=two_voices,
                                  tempo_marks=tempo_marks, grid_tempo=grid_tempo, swing=swing,
                                  one_meter=one_meter, dur_chooser=dur_chooser, beat_source="auto",
-                                 pm2s_weights=pm2s)
+                                 pm2s_weights=pm2s, bt_ft_weights=paths.get("beat_this_ft"))
         v2 = pipes["v2"]
         log(f"v2 beats: {v2.beat_source}" + (f" ({v2.info['pm2s']})" if v2.beat_source == "pm2s" else "")
+            + (f" ({v2.info['beat_this_ft']})" if v2.beat_source == "beat_this_ft" else "")
             + (f"; WARNING: {v2.beat_warning}" if v2.beat_warning else ""))
     else:
         log(f"no v2 ({paths['labeller']} / {paths['meter']} missing)")
@@ -212,6 +218,7 @@ def load_pipes(paths: dict, vocab, device, tidy: bool, log=print, glissando: boo
 
 def default_paths() -> dict:
     return {"labeller": default_path("v2_labeller"), "meter": default_path("v2_meter"), "pm2s": default_path("pm2s"),
+            "beat_this_ft": str(MODELS / RELEASE["beat_this_ft"]["file"]),   # missing: the pipeline finds the meter's run
             "ckpt": default_path("seq2seq")}
 
 
@@ -242,6 +249,9 @@ def main(argv=None):
     ap.add_argument("--pm2s", default=None,
                     help="v2: PM2S's weights, for a meter model trained for PM2S's beats (default: the release's, "
                          "models/pm2s/; 'released': PM2S's published weights, downloaded once from Zenodo)")
+    ap.add_argument("--beat-this-ft", default=None,
+                    help="v2: our fine-tuned Beat This!, for a meter model trained on its beats (default: the "
+                         "release's, models/beat_this_ft/; else outputs/beat_this/<its run>/final.ckpt)")
     ap.add_argument("--update-every", type=float, default=60,
                     help="minutes between checks for a newer default on Hugging Face (0 = only at start)")
     ap.add_argument("--no-update", action="store_true", help="never check Hugging Face: models/ as it is")
@@ -278,7 +288,7 @@ def main(argv=None):
     if not args.no_update:
         from scripts.download_models import update
         update(log=log)
-    given = {k: getattr(args, k) for k in ("labeller", "meter", "pm2s", "ckpt") if getattr(args, k)}
+    given = {k: getattr(args, k) for k in ("labeller", "meter", "pm2s", "beat_this_ft", "ckpt") if getattr(args, k)}
     tidy = TIDY and not args.no_tidy
     gliss = GLISSANDO and not args.no_glissando
     rd = READABLE and not args.no_readable

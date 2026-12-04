@@ -212,10 +212,13 @@ def test_publish_ensemble():
         assert isinstance(got, MeterEnsemble) and got.names == ["meter_single", "ma", "mb"]
         n = len(hub.commits)
         assert P.main(["--run", str(ens)] + repo, hub=hub) == 0 and len(hub.commits) == n   # again: nothing to do
-        # refusals: a member for our fine-tuned Beat This!; members for different beats; no decoder
+        # refusals: a member for a tracker the demo does not run; a member for our fine-tuned Beat This! among
+        # PM2S ones (different beats); members for different beats; no decoder
+        meter_run(runs, "mmm", {"clean": 0.5}, seed=6, args={"tracked": "madmom"})
+        bad = _ensemble(runs, "meter_bad", ["ma", "mmm"])
+        assert "member mmm: trained for another tracker's beats" in P.incompatible(bad, "meter")
         meter_run(runs, "mft", {"clean": 0.5}, seed=7, args={"tracked": "beat_this_ft"})
-        bad = _ensemble(runs, "meter_bad", ["ma", "mft"])
-        assert "member mft: trained for another tracker's beats" in P.incompatible(bad, "meter")
+        assert "different beats" in P.incompatible(_ensemble(runs, "meter_ftmix", ["ma", "mft"]), "meter")
         meter_run(runs, "mbt", {"clean": 0.5}, seed=8)
         mixed = _ensemble(runs, "meter_mixed", ["ma", "mbt"])
         assert "different beats" in P.incompatible(mixed, "meter")
