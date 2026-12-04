@@ -509,7 +509,10 @@ def main():
 
     log_path = run / "log.csv"
     # this job's GPU, peak memory and training speed (validation left out), in status.json
-    speed = {"gpu": torch.cuda.get_device_name()} if device.type == "cuda" else {}
+    speed = {}
+    if args.resume and (run / "status.json").exists():   # a job that only finds the run finished keeps its numbers
+        old = json.loads((run / "status.json").read_text())
+        speed = {k: old[k] for k in ("gpu", "notes_per_s", "peak_gb", "windows_without_beat_positions") if k in old}
     notes_seen = torch.zeros((), device=device)
     windows_seen, no_position, train_s = 0, torch.zeros((), device=device), 0.0
     model.train()
@@ -595,6 +598,7 @@ def main():
                     if train_s > 0:
                         speed["notes_per_s"] = round(notes_seen.item() / train_s)
                     if device.type == "cuda":
+                        speed["gpu"] = torch.cuda.get_device_name()
                         speed["peak_gb"] = round(torch.cuda.max_memory_allocated() / 2 ** 30, 2)
                     if windows_seen:
                         speed["windows_without_beat_positions"] = round(no_position.item() / windows_seen, 4)

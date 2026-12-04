@@ -71,7 +71,10 @@ def test_arms_end_to_end():
             assert {k for k in ("pitch_bias", "beat_rope", "alignment_bias") if m.get(k)} == set(on) and m["n_features"] == 17
         assert cfg["a0"]["params"] == cfg["a2"]["params"] < cfg["a1"]["params"]
         # a finished run again: nothing trained; an interrupted one resumes with its switches; a switch it lacks is refused
+        status = runs / "att_a4" / "status.json"
+        before = json.loads(status.read_text())
         assert "nothing to train" in run_arm(tmp, "a4")
+        assert json.loads(status.read_text()) == before                          # its speed and memory are still there
         assert "nothing to train" in run_arm(tmp, "a1", extra="--pitch-bias")
         assert "started without --beat-rope" in run_arm(tmp, "a1", extra="--beat-rope", ok=False)
         for bad, msg in (("--beat-rope", "needs --beats"), ("--arch score2seq --beats --pitch-bias", "are for --arch scoreformer")):
