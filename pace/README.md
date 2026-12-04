@@ -1391,6 +1391,78 @@ reads wrong, and the performances written in 6/4 (6/4 read as 6/8 is every meter
 Part B, the prior in the candidate's systems or a seq2seq-led round, is commented out at the end of
 the script until round 15's report decides which.
 
+## 4ai. Seventeenth round: the labeller for PM2S's beats, and meter ensembles (13 jobs)
+
+The release (`nl_v6 + meter_v4_gq_pmhs`, PM2S `pm2s_hos`'s beats) gives `nl_v6` beats from a tracker it
+was not trained for: its training grid and its beat decoding used Beat This!'s errors
+(`configs/beat_noise.json`). On the whole pieces the grid is still the bottleneck (onset F1 0.857 on the
+true grid, 0.697 on the tracked beats, 0.488 on the meter model's grid), and meter seeds differ by up to
+~0.9 MUSTER. `pace/v2_round17.sh` does both fixes at once:
+
+- **A** `nl_v6_pmhs`: `nl_v6`'s recipe with PM2S's fitted errors (`configs/beat_noise_pm2s_hos.json`),
+  then its beat decoding tuned on those errors (`tune_beat_decode.py` now takes the labeller's own
+  training noise from its `config.json`; `beat_noise` is recorded in `beat_decode.json`).
+- **B** two more seeds of `meter_v6_pmhs` (`_s1`, `_s2`), then three ensembles, each with its own
+  decoder tuned on PM2S's errors: `meter_pmhs_ens3` (`meter_v4_gq_pmhs` + `meter_v6_pmhs` + `_s1`),
+  `meter_pmhs_ens4` (the same + `_s2`) and `meter_v6_pmhs_ens3` (the three v6 seeds).
+  `scripts/export_models.py` now packs an ensemble into one `model.pt`, so one can be published.
+
+**Before you start:** `pm2s_hos`, `meter_v4_gq_pmhs`, `meter_v6_pmhs` and `nl_v6` done, and PM2S's
+tracked beats of the v6 data (`data/processed/meter/tracked_*_pm2s_hos.npz`, from `pace/v2_data.sh`).
+The script checks these and stops if any is missing, or if round 17 is queued already. 13 jobs.
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && bash pace/v2_round17.sh && squeue -u $USER
+```
+
+| job | what | waits for |
+|---|---|---|
+| `p17tests` | the test suites (CPU) | - |
+| `p17nl` | `nl_v6_pmhs` trained, evaluated on the true grid | `p17tests` (ok) |
+| `p17nlres` | resumed if not finished; beat decoding tuned on PM2S's errors, evaluated | `p17nl` (any) |
+| `p17met1`, `p17met2` | `meter_v6_pmhs_s1`, `_s2` trained, tuned, evaluated with PM2S's beats | `p17tests` (ok) |
+| `p17metres` | either resumed if not finished, then evaluated | `p17met1`, `p17met2` (any) |
+| `p17ens1` | `meter_pmhs_ens3`, `meter_pmhs_ens4` made, decoders tuned, evaluated | `p17metres` (any) |
+| `p17ens2` | `meter_v6_pmhs_ens3` the same | `p17metres` (any) |
+| `p17sys1` | whole pieces: `nl_v6_pmhs + meter_v4_gq_pmhs` (A alone) | `p17nlres` |
+| `p17sys2` | `nl_v6 + meter_v6_pmhs_s1`, `_s2` (the seed spread) | `p17metres` |
+| `p17sys3` | `nl_v6 + meter_pmhs_ens3`, `+ meter_pmhs_ens4` (B alone) | `p17ens1` |
+| `p17sys4` | `nl_v6 + meter_v6_pmhs_ens3`; `nl_v6_pmhs + meter_pmhs_ens4` (A and B) | `p17ens1`, `p17ens2`, `p17nlres` |
+| `p17final` | Beyer & Dai's metrics, `paired.md` (ASAP, Gangqinpu) | `p17sys1-4`, and any queued `sqfinal` / `btfinal` / `mfinal` |
+
+Every systems job uses the release's configuration (`tidy,d95,bd,pm,rpm`, PM2S's beats) on ASAP (real,
+clean) and Gangqinpu (recordings, aligned notes), with `--only-missing`, so running one again scores
+only what it has not. Nothing is published (`PUBLISH=0`).
+
+**What to check:** `outputs/system_eval/paired.md` and `outputs/system_eval_gangqinpu/paired.md`, the
+round 17 pairs (`scripts/compare_systems.py R17_PAIRS`), each against the release
+`v2_nl_v6_meter_v4_gq_pmhs_d95_tidy_bd_pm_rpm_hos`: `nl_v6_pmhs` alone, each ensemble alone, both
+together, `nl_v6_pmhs` against `nl_v6` on `ens4`, each new seed alone (how far chance alone moves it),
+the v6 ensemble against its seed 0, and `nl_v6 + meter_pmhs_ens4` against the best seq2seq. A winner is better
+beyond chance on a condition and worse on none (`*` = the 95% interval clears 0). The meter scores are
+in `outputs/runs/meter_*/eval_meter*.json` (`python3 scripts/compare_runs.py`).
+
+**If something goes wrong:**
+- *A training did not finish in 8 h:* its resume job (`p17nlres`, `p17metres`) continues from `last.pt`.
+  If that one also ran out, submit the same `--wrap` again (`PUBLISH=0 bash pace/v2_jobs.sh labellers
+  nl_v6_pmhs`, or `meters` / `trackers` for the seeds), then the systems jobs.
+- *A systems job failed or ran out:* submit its line from the script again (`,missing` skips what is
+  scored), then `p17final`'s line.
+
+**Publishing the winner** (`pm2s_hos` is the release's `pm2s` slot since 4af): a labeller with
+`python scripts/publish_model.py --run outputs/runs/nl_v6_pmhs --force`; an ensemble with
+`python scripts/publish_model.py --run outputs/runs/meter_pmhs_ens4 --force`. Each member is checked
+(trained for PM2S's beats, all for the same beats, its decoder and evaluation present); the slot then
+holds the packed `model.pt`, which `load_meter` reads as an ensemble. `--force` because the gate
+compares component scores, and the whole pieces decide.
+
+To bring the results back (Windows PowerShell, from the repo folder; `pace/bundle_results.sh` includes
+the ensembles' and the v6 labellers' files):
+
+```powershell
+New-Item -ItemType Directory -Force outputs\pace_pull | Out-Null; Set-Location outputs\pace_pull; cmd /c "ssh <gtid>@login-ice.pace.gatech.edu bash scratch/dl-proj-2026/pace/bundle_results.sh > bundle.tgz"; tar xzf bundle.tgz; Remove-Item bundle.tgz; Set-Location ..\..
+```
+
 ## 4v. Eleventh round: meter ensembles (any time after 4q)
 
 The grid is v2's bottleneck: the labeller's window onset F1 is 0.78-0.86 on the true grid and

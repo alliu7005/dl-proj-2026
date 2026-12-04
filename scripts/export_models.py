@@ -8,6 +8,11 @@ sha256 sums, and the model card. Then loads the release the way the demo does, t
     python scripts/export_models.py --seq2seq outputs/runs/sf_base_reg_cab   # another run for one model
     python scripts/export_models.py --no-seq2seq        # v2 only
 
+A meter ensemble (scripts/make_ensemble.py's run: ensemble.json, no best.pt) goes into the v2_meter slot
+packed as one model.pt (src/meter.py pack_ensemble: every member's config and weights, the views), its
+config.json recording the members' beats ("beats", src/pipeline.py meter_beats) and their own configs, and
+its own tuned decode.json: the demo and download_models.py handle it as one model.
+
 PM2S (models/pm2s/, --pm2s): scripts/train_pm2s.py's best.pt is a plain state dict, already without an
 optimizer: copied as it is, with its run's config.json naming the run (what src/pipeline.py pm2s_run_of
 reads; written from the folder's name when a run copied in from elsewhere has only best.pt). The check refuses a release whose meter model was trained for another tracker's beats, or
@@ -57,6 +62,30 @@ def slim(src: Path, dst: Path) -> dict:
             "params": int(sum(v.numel() for v in out["model"].values() if hasattr(v, "numel")))}
 
 
+def is_ensemble(run: Path) -> bool:
+    """A meter ensemble run (scripts/make_ensemble.py): ensemble.json and no checkpoint of its own."""
+    from src.meter import ENSEMBLE_FILE
+    return (run / ENSEMBLE_FILE).exists() and not (run / "best.pt").exists()
+
+
+def pack_meter_ensemble(run: Path, dst: Path) -> dict:
+    """An ensemble run -> dst/model.pt (src/meter.py pack_ensemble) and dst/config.json: the run's, with
+    the beats its members were trained for (src/pipeline.py meter_beats: which tracker the demo gives
+    it) and each member's own config.json (what scripts/publish_model.py checks). Returns what slim does."""
+    from src.meter import pack_ensemble
+    from src.pipeline import meter_beats
+    packed = pack_ensemble(run, dst / "model.pt")
+    cfg = json.loads((run / "config.json").read_text())
+    members = json.loads((run / "ensemble.json").read_text())["members"]
+    member_cfgs = {}
+    for m in members:
+        f = run.parent / Path(m).parent / "config.json"
+        member_cfgs[Path(m).parent.name] = json.loads(f.read_text()) if f.exists() else {}
+    cfg.update(beats=meter_beats(run / "best.pt"), member_configs=member_cfgs, packed=True)
+    (dst / "config.json").write_text(json.dumps(cfg, indent=1))
+    return {"step": None, "best_step": None, "params": packed["params"], "members": packed["members"]}
+
+
 def slim_pm2s(run: Path, dst: Path) -> dict:
     """A PM2S run's best.pt (a plain state dict, scripts/train_pm2s.py) copied as it is, once it loads
     into PM2S's model; its best step from status.json."""
@@ -103,14 +132,20 @@ def pick_vocab(run: Path, kind: str, candidates) -> Path:
 def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | None = None) -> dict:
     """One model: models/<name>/model.pt + the files beside it. Returns its manifest entry."""
     ck = run / "best.pt"
-    if not ck.exists():
+    ensemble = kind == "meter" and is_ensemble(run)
+    if not ck.exists() and not ensemble:
         raise FileNotFoundError(f"{ck} not found")
     dst = out / name
     if dst.exists():
         shutil.rmtree(dst)
-    info = slim_pm2s(run, dst / "model.pt") if kind == "pm2s" else slim(ck, dst / "model.pt")
+    if ensemble:
+        info = pack_meter_ensemble(run, dst)
+    else:
+        info = slim_pm2s(run, dst / "model.pt") if kind == "pm2s" else slim(ck, dst / "model.pt")
     extra = {}
-    if kind == "pm2s":   # its config names the run (src/pipeline.py pm2s_run_of): written, as a copied-in run may have none
+    if ensemble:
+        pass   # its config.json written by pack_meter_ensemble
+    elif kind == "pm2s":   # its config names the run (src/pipeline.py pm2s_run_of): written, as a copied-in run may have none
         cfg = json.loads((run / "config.json").read_text()) if (run / "config.json").exists() else {}
         cfg["arch"] = "pm2s_beat"
         cfg["args"] = {**(cfg.get("args") or {}), "name": run.name}
@@ -127,7 +162,7 @@ def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | No
                 extra["feature_stats.json"] = p
                 break
     if kind == "meter":
-        if not (run / "config.json").exists():   # the pipeline reads from it which tracker's beats to give it
+        if not (run / "config.json").exists() and not (dst / "config.json").exists():   # the pipeline reads from it which tracker's beats to give it
             raise FileNotFoundError(f"{run / 'config.json'} not found: which tracker's beats the meter model "
                                     "was trained for is unknown (src/pipeline.py meter_beats)")
         d = decode or run / "decode.json"

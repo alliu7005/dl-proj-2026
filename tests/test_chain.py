@@ -574,20 +574,21 @@ def test_jobs_no_v6_publish():
 
 
 def test_meter_recipe():
-    """meter_v6_pmhs: round 9's PM2S recipe on the v6 data, tuned with PM2S's errors, tested with its beats.
-    Every v6 meter model runs all 80k steps (--patience 0)."""
+    """meter_v6_pmhs: round 9's PM2S recipe on the v6 data, tuned with PM2S's errors, tested with its beats
+    (and round 17's two more seeds of it). Every v6 meter model runs all 80k steps (--patience 0)."""
     j = (ROOT / "pace" / "v2_jobs.sh").read_text(encoding="utf-8")
     v6 = [ln for ln in j.splitlines() if ln.startswith("    meter_v6") and "echo \"--" in ln]
-    assert len(v6) == 9, len(v6)
+    assert len(v6) == 11, len(v6)
     for ln in v6:
         assert "--steps 80000 --patience 0" in ln, ln
     line = next(ln for ln in j.splitlines() if ln.strip().startswith("meter_v6_pmhs)"))
     for flag in ("--tracked pm2s", "--beat-noise configs/beat_noise_pm2s_hos.json", "--steps 80000", "--gangqinpu-share 0.5"):
         assert flag in line, flag
-    tune = next(ln for ln in j.splitlines() if "meter_v6_pmhs)" in ln and "--tune" in ln)
+    tune = next(ln for ln in j.splitlines() if "|meter_v6_pmhs|" in ln and "--tune" in ln)
     assert "--tune-noise configs/beat_noise_pm2s_hos.json" in tune
+    assert "|meter_v6_pmhs_s1|meter_v6_pmhs_s2)" in tune
     runs = next(ln for ln in j.splitlines() if ln.startswith("PM2S_RUNS="))
-    assert " meter_v6_pmhs" in runs
+    assert " meter_v6_pmhs " in runs and " meter_v6_pmhs_s1 " in runs
 
 
 SEQ_FILES = ["outputs/runs/sf_c128_gq30/best.pt", "outputs/runs/sf_c128_gq30/vocab.json",

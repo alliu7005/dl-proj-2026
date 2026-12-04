@@ -10,7 +10,10 @@ pace/v2_jobs.sh calls it whenever a training run finishes and is evaluated (PUBL
 off); the demo pulls the new default when it starts and every hour (demo/app.py --update-every).
 
 What a run is (its config.json "arch"): a meter model, a note labeller, a seq2seq model, or PM2S's
-beat tracker (scripts/train_pm2s.py, arch pm2s_beat: the pm2s slot). It must be one the demo can run:
+beat tracker (scripts/train_pm2s.py, arch pm2s_beat: the pm2s slot). A meter ensemble
+(scripts/make_ensemble.py, arch meter_ensemble) is a meter model: it goes up packed as one model.pt
+(scripts/export_models.py), each member checked as a meter model would be, with its own tuned
+decoder and evaluation (pace/v2_jobs.sh ensemble). It must be one the demo can run:
 a meter model trained for the released Beat This!'s beats or for PM2S's (the demo gives a meter model
 its own tracker's beats, src/pipeline.py meter_beats), not our fine-tuned Beat This!'s; and it must be
 evaluated (a meter model tuned too: decode.json), since the gate reads its evaluation:
@@ -74,6 +77,8 @@ def kind_of(run: Path) -> str:
     arch = cfg.get("arch")
     if arch == "pm2s_beat" or (not cfg and is_pm2s(run / "best.pt")):   # a PM2S run copied in with best.pt alone
         return "pm2s"
+    if arch == "meter_ensemble":
+        return "meter"
     return arch if arch in ("meter", "labeller") else "seq2seq"
 
 
@@ -93,16 +98,27 @@ def is_pm2s(ckpt: Path) -> bool:
 
 def incompatible(run: Path, kind: str) -> str | None:
     """Why the demo could not run this model (None: it can)."""
-    if not (run / "best.pt").exists():
+    from scripts.export_models import is_ensemble
+    if kind == "meter" and is_ensemble(run):   # each member as a meter model; the ensemble's own decoder
+        from src.pipeline import meter_beats
+        members = [Path(m).parent for m in json.loads((run / "ensemble.json").read_text()).get("members") or []]
+        if not members:
+            return "ensemble.json lists no members"
+        for m in members:
+            why = member_problem(run.parent / m)
+            if why:
+                return f"member {m.name}: {why}"
+        try:
+            meter_beats(run / "best.pt")
+        except ValueError as e:   # members trained for different beats
+            return str(e)
+    elif not (run / "best.pt").exists():
         return f"{run / 'best.pt'} not found"
+    elif kind == "meter":
+        why = member_problem(run)
+        if why:
+            return why
     if kind == "meter":
-        if not (run / "config.json").exists():   # the demo reads from it which tracker's beats to give it
-            return "no config.json (train_meter.py's): which tracker's beats it was trained for is unknown"
-        a = json.loads((run / "config.json").read_text()).get("args", {})
-        tracked = {t for t in str(a.get("tracked") or "").split(",") if t and t != "none"}
-        if tracked - DEMO_TRACKERS:   # e.g. our fine-tuned Beat This! (beat_this_ft): not the demo's tracker
-            return (f"trained for another tracker's beats ({', '.join(sorted(tracked - DEMO_TRACKERS))}; "
-                    "the demo tracks with the released Beat This! or PM2S)")
         if not (run / "decode.json").exists():
             return "its decoder is not tuned yet (no decode.json: eval_meter.py --tune)"
     if kind == "pm2s" and (run / "status.json").exists():   # finished: done, or stopped early (best.pt is its
@@ -115,6 +131,21 @@ def incompatible(run: Path, kind: str) -> str | None:
     missing = [f for f in EVAL_FILES[kind][:1] if not (run / f).exists()] if kind != "pm2s" else []
     if missing:
         return f"not evaluated yet (no {missing[0]})"
+    return None
+
+
+def member_problem(run: Path) -> str | None:
+    """Why a meter model's run cannot serve the demo, for its beats (None: it can): no checkpoint, no
+    config.json (which tracker's beats it reads), or trained for a tracker the demo does not run."""
+    if not (run / "best.pt").exists():
+        return f"{run / 'best.pt'} not found"
+    if not (run / "config.json").exists():   # the demo reads from it which tracker's beats to give it
+        return "no config.json (train_meter.py's): which tracker's beats it was trained for is unknown"
+    a = json.loads((run / "config.json").read_text()).get("args", {})
+    tracked = {t for t in str(a.get("tracked") or "").split(",") if t and t != "none"}
+    if tracked - DEMO_TRACKERS:   # e.g. our fine-tuned Beat This! (beat_this_ft): not the demo's tracker
+        return (f"trained for another tracker's beats ({', '.join(sorted(tracked - DEMO_TRACKERS))}; "
+                "the demo tracks with the released Beat This! or PM2S)")
     return None
 
 

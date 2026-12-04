@@ -269,6 +269,25 @@ PAIRS += [
     ("beyer_dai", REL_PM, "Beyer & Dai against the release"),
 ]
 
+# round 17 (pace/v2_round17.sh): the labeller trained on PM2S's beat errors, and meter ensembles for PM2S's beats,
+# each against the release (nl_v6 + meter_v4_gq_pmhs on pm2s_hos's beats) and each change alone
+R17_NL = "nl_v6_pmhs"
+R17_ENS = ["meter_pmhs_ens3", "meter_pmhs_ens4", "meter_v6_pmhs_ens3"]
+R17_SEEDS = ["meter_v6_pmhs", "meter_v6_pmhs_s1", "meter_v6_pmhs_s2"]
+R17_PAIRS = [(v6(R17_NL, "meter_v4_gq_pmhs", "_pm_rpm_hos"), REL_PM,
+              "the labeller trained on PM2S's beat errors (nl_v6_pmhs) against the release's (nl_v6)")]
+for _e in R17_ENS:
+    R17_PAIRS.append((v6("nl_v6", _e, "_pm_rpm_hos"), REL_PM, "meter ensemble {} against the release's single meter model".format(_e)))
+R17_PAIRS.append((v6(R17_NL, "meter_pmhs_ens4", "_pm_rpm_hos"), REL_PM, "both: nl_v6_pmhs + meter_pmhs_ens4 against the release"))
+R17_PAIRS.append((v6(R17_NL, "meter_pmhs_ens4", "_pm_rpm_hos"), v6("nl_v6", "meter_pmhs_ens4", "_pm_rpm_hos"),
+                  "nl_v6_pmhs against nl_v6, both on meter_pmhs_ens4"))
+for _m in R17_SEEDS:   # the seed spread: each single member against the release's meter model
+    R17_PAIRS.append((v6("nl_v6", _m, "_pm_rpm_hos"), REL_PM, "single member {} against the release's meter model".format(_m)))
+R17_PAIRS.append((v6("nl_v6", "meter_v6_pmhs_ens3", "_pm_rpm_hos"), v6("nl_v6", "meter_v6_pmhs", "_pm_rpm_hos"),
+                  "three seeds averaged against the first seed alone (meter_v6_pmhs)"))
+R17_PAIRS.append((v6("nl_v6", "meter_pmhs_ens4", "_pm_rpm_hos"), SEQ_GQ, "the ensemble system against seq2seq (Gangqinpu)"))
+PAIRS += R17_PAIRS
+
 def row(label, a, b, r):
     sure = r["hi"] < 0 or r["lo"] > 0
     d = "{:+.2f}".format(r["mean"])

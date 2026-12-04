@@ -1180,11 +1180,39 @@ class MeterEnsemble:
         return d
 
 
+def pack_ensemble(run, dst) -> dict:
+    """An ensemble run (scripts/make_ensemble.py: ``ensemble.json``, its members' checkpoints relative
+    to the runs folder) written as ONE checkpoint ``dst``: each member's config and weights (no
+    optimizer state) and the views, {"ensemble": {"members": [{"name", "config", "model", "step",
+    "best_step"}], "views": [...]}, "config": the first member's}. What scripts/export_models.py puts
+    in the release's v2_meter slot, so the demo, the archive and the download handle an ensemble as one
+    file; ``load_meter`` reads it back. Returns {"members", "params"}."""
+    from pathlib import Path
+
+    import torch
+    run = Path(run)
+    spec = MeterEnsemble.spec(run / ENSEMBLE_FILE)
+    members = []
+    for rel in spec["members"]:
+        ck = torch.load(run.parent / rel, map_location="cpu", weights_only=False)
+        if "ensemble" in ck:
+            raise ValueError(f"{rel}: a member is an ensemble itself (list its members instead)")
+        if "model" not in ck or "config" not in ck:
+            raise ValueError(f"{rel}: not a meter checkpoint (no model / config)")
+        members.append({"name": Path(rel).parent.name, "config": ck["config"], "model": ck["model"],
+                        "step": ck.get("step"), "best_step": ck.get("best_step")})
+    views = [list(v) for v in (spec.get("views") or [IDENTITY_VIEW])]
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"ensemble": {"members": members, "views": views}, "config": members[0]["config"]}, dst)
+    return {"members": [m["name"] for m in members],
+            "params": int(sum(v.numel() for m in members for v in m["model"].values() if hasattr(v, "numel")))}
+
+
 def load_meter(ckpt, device="cpu"):
     """A meter model from its checkpoint, built and in eval mode; a run folder with an
     ``ensemble.json`` and no checkpoint (scripts/make_ensemble.py) gives a ``MeterEnsemble``: its
     members' checkpoints (paths relative to the runs folder, the ensemble folder's parent) and its
-    views."""
+    views; so does a packed ensemble checkpoint (``pack_ensemble``: the release's v2_meter slot)."""
     from pathlib import Path
 
     import torch
@@ -1198,6 +1226,14 @@ def load_meter(ckpt, device="cpu"):
             raise ValueError(f"{ens}: a member is an ensemble itself (list its members instead)")
         return MeterEnsemble(members, spec.get("views") or (IDENTITY_VIEW,), spec["members"])
     ck = torch.load(ckpt, map_location=device, weights_only=False)
+    if "ensemble" in ck:   # pack_ensemble's: every member's config and weights in this one file
+        members = []
+        for m in ck["ensemble"]["members"]:
+            mod = build_meter_model(m["config"]).to(device)
+            mod.load_state_dict(m["model"])
+            members.append(mod.eval())
+        return MeterEnsemble(members, ck["ensemble"].get("views") or (IDENTITY_VIEW,),
+                             [m.get("name") for m in ck["ensemble"]["members"]])
     model = build_meter_model(ck["config"]).to(device)
     model.load_state_dict(ck["model"])
     return model.eval()

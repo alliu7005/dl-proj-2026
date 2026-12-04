@@ -257,8 +257,14 @@ def meter_beats(meter_ckpt) -> dict:
     configs/beat_noise_pm2s*.json), or PM2S is its only tracked source. The weights: the config's
     "pm2s" record (since 2026-11-25), else the tag in the noise file's name (beat_noise_pm2s_<tag>.json
     -> pm2s_<tag>; beat_noise_pm2s.json -> released). A second tracker (--aux pm2s) reads PM2S's beats
-    too, as evidence: its source stays Beat This!. No config: Beat This! (every meter before PM2S)."""
+    too, as evidence: its source stays Beat This!. No config: Beat This! (every meter before PM2S).
+
+    An ensemble (config arch "meter_ensemble"): the "beats" its exported config records (the release's
+    packed ensemble, scripts/export_models.py), else its members' (scripts/make_ensemble.py's run:
+    ensemble.json, the members relative to the runs folder), which must agree."""
     cfg = _run_config(meter_ckpt)
+    if cfg.get("arch") == "meter_ensemble":
+        return ensemble_beats(meter_ckpt, cfg)
     a = cfg.get("args") or {}
     tracked = {t for t in str(a.get("tracked") or "").split(",") if t and t != "none"}
     noise = Path(str(a.get("beat_noise") or "")).stem
@@ -272,6 +278,25 @@ def meter_beats(meter_ckpt) -> dict:
         tag = noise[len("beat_noise_pm2s"):].lstrip("_") if noise.startswith("beat_noise_pm2s") else ""
         run = f"pm2s_{tag}" if tag else "released"
     return {"source": source, "pm2s_run": run}
+
+
+def ensemble_beats(meter_ckpt, cfg: dict) -> dict:
+    """meter_beats for an ensemble: its config's "beats", else its members' (all the same, or ValueError:
+    an ensemble whose members read different beats cannot be given one tracker's)."""
+    if cfg.get("beats"):
+        return dict(cfg["beats"])
+    ens = Path(meter_ckpt).parent / "ensemble.json"
+    try:
+        members = json.loads(ens.read_text()).get("members") or []
+    except (OSError, ValueError):
+        members = []
+    if not members:
+        return {"source": "beat_this", "pm2s_run": None}
+    seen = {m: meter_beats(Path(meter_ckpt).parent.parent / m) for m in members}
+    kinds = {(b["source"], b["pm2s_run"]) for b in seen.values()}
+    if len(kinds) > 1:
+        raise ValueError(f"{ens}: its members were trained for different beats ({seen})")
+    return next(iter(seen.values()))
 
 
 def pm2s_run_of(weights) -> str:

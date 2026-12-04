@@ -7,8 +7,8 @@
 #   Set-Location "<repo>"; New-Item -ItemType Directory -Force outputs\pace_pull | Out-Null; Set-Location outputs\pace_pull; cmd /c "ssh dmai37@login-ice.pace.gatech.edu bash scratch/dl-proj-2026/pace/bundle_results.sh > bundle.tgz"; tar xzf bundle.tgz; Remove-Item bundle.tgz
 #
 # -> outputs/pace_pull/outputs/...: the whole-piece scores (ASAP, Gangqinpu: results.md / .json) and their
-# paired comparisons, made again here so they cover every system scored; each meter model's evaluation;
-# the Beat This! fine-tunes' status and metrics; the queue and the last two days' jobs (pace_status.txt).
+# paired comparisons, made again here so they cover every system scored; each meter model's (and meter
+# ensemble's) evaluation; the v6 labellers' piece scores and beat decoding; the Beat This! fine-tunes' status and metrics; the queue and the last two days' jobs (pace_status.txt).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 git pull -q 1>&2 || echo "git pull failed: the bundle is from the code as it is" >&2
@@ -32,6 +32,8 @@ for f in outputs/pace_status.txt \
          outputs/system_eval/results.md outputs/system_eval/results.json outputs/system_eval/paired.md \
          $G/results.md $G/results.json $G/paired.md \
          outputs/runs/meter_v*/eval_meter*.json outputs/runs/meter_v*/status.json \
+         outputs/runs/meter_pmhs_ens*/eval_meter*.json outputs/runs/meter_*_ens*/decode.json \
+         outputs/runs/nl_v6*/beat_decode.json outputs/runs/nl_v6*/eval_pieces_*.json outputs/runs/nl_v6*/status.json \
          outputs/beat_this/bt_*/status.json outputs/beat_this/bt_*/metrics.csv; do
   [ -f "$f" ] && files+=("$f")
 done
