@@ -65,14 +65,14 @@ def write_midi(notes: np.ndarray, pedal: np.ndarray, path: Path) -> None:
     pm.write(str(path))
 
 
-def build(data: Path, asap: Path, transcribed: Path, maestro: Path, out: Path) -> list[dict]:
+def build(data: Path, asap: Path, transcribed: Path, maestro: Path, out: Path, split: str = "test") -> list[dict]:
     meta = {r["midi_performance"]: r for r in csv.DictReader(open(asap / "metadata.csv", encoding="utf-8"))}
     entries = []
-    perfs = sorted({m["performance"] for m in SegmentStore(data / "test").meta})
+    perfs = sorted({m["performance"] for m in SegmentStore(data / split).meta if m.get("dataset", "asap") == "asap"})
     for perf in perfs:
         entries.append({"condition": "clean", "performance": perf, "slug": slug(perf),
                         "midi": str(asap / perf), "reference": str(asap / meta[perf]["xml_score"])})
-    rep_path = data / "test_transcribed" / "report.json"
+    rep_path = data / f"{split}_transcribed" / "report.json"
     if rep_path.exists():
         rows = {r["midi_filename"]: r for r in csv.DictReader(open(maestro / "maestro-v3.0.0.csv", encoding="utf-8"))}
         for r in json.loads(rep_path.read_text()):
@@ -109,11 +109,15 @@ def main(argv=None):
     ap.add_argument("--config", default="configs/preprocess.yaml")
     ap.add_argument("--transcribed", default="data/transcribed_transkun")
     ap.add_argument("--maestro", default="data/raw/maestro")
+    ap.add_argument("--split", default="test", choices=["test", "val"],
+                    help="val: the validation pieces, to choose between systems without the test set (give it its own --out)")
     ap.add_argument("--out", default="outputs/system_eval")
     args = ap.parse_args(argv)
     cfg = yaml.safe_load(open(args.config))
     out = Path(args.out)
-    entries = build(Path(cfg["out_dir"]), Path(cfg["asap_root"]), Path(args.transcribed), Path(args.maestro), out)
+    if args.split != "test" and out == Path("outputs/system_eval"):
+        raise SystemExit("--split val: another --out, outputs/system_eval is the test set's")
+    entries = build(Path(cfg["out_dir"]), Path(cfg["asap_root"]), Path(args.transcribed), Path(args.maestro), out, args.split)
     out.mkdir(parents=True, exist_ok=True)
     (out / "manifest.json").write_text(json.dumps(entries, indent=1))
     n = {c: sum(e["condition"] == c for e in entries) for c in ("clean", "real")}

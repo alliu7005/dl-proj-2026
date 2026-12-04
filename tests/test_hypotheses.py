@@ -39,13 +39,14 @@ def _segment(rng, dataset, source, split, piece, win):
             **({"maestro_split": "test"} if split.endswith("_transcribed") else {})}
 
 
-def _toy(tmp: Path):
+def _toy(tmp: Path, more: dict | None = None):
+    """``more``: further splits, name -> [(dataset, source)]."""
     from src.preprocessing.store import segment_sizes, write_split
     from src.preprocessing.vocab import Vocab
     rng = np.random.default_rng(0)
     both = [("asap", "clean"), ("pianocore", "transkun_real")]
     plan = {"train": both, "val": both, "test": both[:1], "test_periscope": both[1:],
-            "train_transcribed": [("asap", "transkun_real")], "test_transcribed": [("asap", "transkun_real")]}
+            "train_transcribed": [("asap", "transkun_real")], "test_transcribed": [("asap", "transkun_real")], **(more or {})}
     segs = {s: [_segment(rng, d, src, s, f"{s}_{d}_{k}", w) for d, src in kinds for k in range(4) for w in range(3)]
             for s, kinds in plan.items()}
     data = tmp / "data" / "processed"

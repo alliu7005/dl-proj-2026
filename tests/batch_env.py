@@ -36,6 +36,8 @@ BATCH_VARS = (
     "STEPS", "SEEDS", "TRAIN_ARGS", "EVAL_ARGS",
     # pace/v2_pilot.sh, pace/note_beats.sh
     "PDMX", "N_SCORES",
+    # pace/attention.sh
+    "SKIP_PIECES",
     # the tests' own stand-ins
     "SUBMITS", "CALLS", "DONE", "QUEUED", "DEP_OF",
 )

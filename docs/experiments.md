@@ -474,6 +474,60 @@ when they are right? its `real_gt_beats` against `sf_base_reg_cab`'s) and `sf_ba
 reported in `outputs/compare/` but too small to decide anything (time signature accuracy is 0.000 for
 6 runs, and 0.000 to 0.500 between runs).
 
+### Attention changes in the Scoreformer: design (2026-12-04, no results yet)
+
+`pace/attention.sh` tests three changes to the attention, alone and together, each a switch in
+`ScoreformerConfig` and `scripts/train_model.py`. All are off by default, and then the model is the
+old one: `sf_c128_gq30`'s checkpoint loads strictly and gives bit-identical logits and tokens.
+
+| arm | flags | change | question |
+|---|---|---|---|
+| a0 | none | the control | can the reference be reproduced under this protocol? |
+| a1 | `--pitch-bias` | a learned bias per encoder layer, head and signed pitch interval | staff and pitch? |
+| a2 | `--beat-rope` | half of the encoder's rotary pairs turn with the beat position, the rest with seconds | onsets and lengths? |
+| a3 | `--alignment-bias` | half of the cross-attention heads prefer notes near a predicted place in the window | skips, repeats, retries? |
+| a4 | all three | | better than the best single change? |
+
+**The reference.** `c128` is a training setting, not an inference one: 128 context notes before each
+window and 64 after. `sf_base_reg_cab_c128` was trained from scratch in one stage by
+`pace/tsearch.sh` (added in eefcefd; the run did not record its revision) with the command below,
+20 epochs of 6,695 steps at most, early stopping with patience 5, seed 0. Its saved `config.json`
+lists every argument: what `pace/attention.sh` passes plus today's defaults are the same values,
+except for the length of training.
+
+**The command of every arm** (`<flags>` from the table, seeds 0, 1, 2; runs `att_a0` ... `att_a4`,
+then `_s1`, `_s2`):
+
+```bash
+python scripts/train_model.py --name att_<arm> --seed <seed> --epochs 1000 --patience 0 \
+  --max-steps 60000 --normal-priority --workers 7 --arch scoreformer --size base --dropout 0.2 \
+  --weight-decay 0.1 --lr 2e-4 --context-before 128 --context-after 64 --aux-metrical --beats <flags>
+```
+
+- **One difference from the reference, the same for all arms:** exactly 60,000 steps with the cosine
+  schedule ending there, so that no arm gets more updates than another. So a0 is the reference, and
+  the published `sf_base_reg_cab_c128` numbers are not comparable. The checkpoint rule is unchanged.
+- **Same start.** The parameters an arm shares with a0 have a0's initial values for the same seed.
+  a1's bias starts at zero; a3's starts weak (strength 0.01).
+- **Data.** `data/processed/train` and `train_transcribed` (208,822 windows in the reference) with
+  the split of `data/processed/splits.json` (test: `configs/splits/beyer_dai.json`), noise from
+  `configs/noise_stats.json` and `configs/beat_noise.json`. Each job adds its code revision and the
+  checksum of `splits.json` to `outputs/attention/revisions.txt`.
+- **Evaluation.** Whole *validation* pieces (ASAP), `meter` mode with the existing retry rules and
+  tracked beats, MUSTER as everywhere else. Ranked on the real recordings, the clean MIDI apart. A
+  piece without a score counts as 100 and is listed. Windows are diagnosed with
+  `scripts/evaluate_pieces.py` on `val_real`, because `scripts/evaluate.py` loads only the older
+  Score2Seq models; its `oracle` mode is the window-by-window evaluation.
+- **Decision.** One seed of all five arms picks the best single change (provisional); a0, that arm
+  and a4 then get seeds 1 and 2. a0 stays unless the single change is surely better (the 95%
+  bootstrap interval over compositions below zero), and that one stays unless a4 is surely better
+  than it. The choice is written to `outputs/attention/choice` before any test piece is decoded.
+
+**Limitations.** Five arms cannot separate the changes' pairwise interactions. The best single arm
+is picked from three on one seed, so its seed 0 result is optimistic. Validation is the data the
+checkpoints are picked on, too. Windows with a note outside the beat grid use seconds only in a2 and
+a4 (the share is in `status.json`). The release's defaults do not change.
+
 ## v2: grid first, then label every note
 
 The seq2seq models write the score token by token, one 128-note window at a time. The evaluations
