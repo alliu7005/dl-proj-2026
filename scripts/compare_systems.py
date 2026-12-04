@@ -267,6 +267,10 @@ PAIRS += [
     (SEQ_GQ_PM, REL_PM, "seq2seq (Gangqinpu) on PM2S's beats against the release"),
     (SEQ, REL_PM, "seq2seq (classical only) against the release"),
     ("beyer_dai", REL_PM, "Beyer & Dai against the release"),
+    # the fine-tuned trackers (pace/v2_btft.sh bteval; ASAP real and Gangqinpu only) against this release, which
+    # tracks with PM2S: does our Beat This! with its own meter model beat it?
+    (v6("nl_v6", "meter_v6_ft", "_btft"), REL_PM, "fine-tuned Beat This! + meter_v6_ft against the release (PM2S)"),
+    (v6("nl_v6", "meter_v6_ftm", "_btftm"), REL_PM, "multi-task fine-tuned Beat This! + meter_v6_ftm against the release (PM2S)"),
 ]
 
 # round 17 (pace/v2_round17.sh): the labeller trained on PM2S's beat errors, and meter ensembles for PM2S's beats,
