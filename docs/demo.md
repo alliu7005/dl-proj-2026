@@ -38,7 +38,8 @@ default in between jobs. When it is offline, it runs on what is there.
   its line across the staves. The MusicXML has a `<glissando>`, which MuseScore draws.
   The page's viewer (OpenSheetMusicDisplay 1.9) draws none, so the page labels it "gliss." and draws
   a line when both ends are on one staff. The score's MIDI plays the sweep.
-- **The timing check** (`src/timing.py`, on by default, `--no-timing-check` to turn off): a note
+- **The timing check** (`src/timing.py`; the release manifest turns it off since 2026-12-03, `--timing-check`
+  turns it on, `--no-timing-check` off, whatever the manifest says): a note
   the labeller wrote on a triplet position but played on a straight eighth or sixteenth is written
   there.
   - It applies only in meters whose beat is a quarter, and only when the timing is clear: within
@@ -46,6 +47,13 @@ default in between jobs. When it is offline, it runs on what is there.
   - Swung notes (between 2/3 and 3/4 of the beat) stay as the labeller wrote them.
   - On the user's song it moved 89 notes. In bars 64-71, where a window had read straight eighths
     as triplets, triplets went from 40% to 20% and eighths from 7% to 23%.
+  - Worth turning on for pop, with the whole-beat check below (`--timing-check --timing-beats`;
+    2026-12-03, "A Cruel Angel's Thesis", the release's models): bars with a triplet went from 56 to 34,
+    triplet onsets from 8% to 4% of the notes (the timing check alone: 56 to 55, 64 notes moved; the
+    whole-beat check moves most of them, 147 notes). The labeller writes triplets in 23% of that song's beats (4% on
+    Gangqinpu's references, 14.5% on classical), and of the notes it wrote as triplets only about a
+    third were played near a triplet position. Its beat decoding weighs the timing too lightly to
+    tell 2/3 from 3/4 of a beat (39 ms at 128 bpm), so the window's rhythm decides.
 - **Which rules run is decided by the benchmark.** The rules that correct a model's output (the
   timing check, the whole-beat check, the short-bar fix) and the beat-level decoding are on by
   default (`src/release.py`), and the release manifest can turn them off:
@@ -55,7 +63,7 @@ default in between jobs. When it is offline, it runs on what is there.
   - `publish_model.py --settings` writes the decisions into the manifest. The demo reads it at
     start and at its hourly check (a settings change needs no download) and logs the rules it runs.
   - `--no-timing-check`, `--no-timing-beats`, `--no-fix-jumps` and `--no-beat-decode` still turn a
-    rule off whatever the manifest says. The engraving rules (lengths, stems, glissandos, grace
+    rule off whatever the manifest says; `--timing-check` and `--timing-beats` turn those two on. The engraving rules (lengths, stems, glissandos, grace
     notes) are not the models' job and are not decided this way.
 - **Beat-level decoding of the labeller** (`src/beat_decode.py`, on by default,
   `--no-beat-decode` to turn off): instead of taking each note's likeliest split of the quarter on
@@ -67,8 +75,8 @@ default in between jobs. When it is offline, it runs on what is there.
   - On ASAP's validation set alone it gained 0.1 point of position accuracy. It could not fix the
     song's bars 64-71: the labeller writes those notes as triplets with a median confidence of
     67,000 to 1, so the whole-beat rule below still does that work.
-- **Whole beats checked** (`src/timing.py` check_beats, on by default, `--no-timing-beats` to turn
-  off): the timing check judges one note at a time, which missed the song's bars 64-71.
+- **Whole beats checked** (`src/timing.py` check_beats; the release manifest turns it off since
+  2026-12-03, `--timing-beats` turns it on, `--no-timing-beats` off): the timing check judges one note at a time, which missed the song's bars 64-71.
   - Each bar there repeats a syncopation played at 1.5, 1.71, 2.24 and 2.73: the straight 16th
     figure (16th, 8th, 8th, 16th), as bar 14 writes it. The labeller wrote it as triplets.
   - No single note was clear enough: 2.24 is 0.09 from 2 1/3, and 1.71 is halfway between the two
