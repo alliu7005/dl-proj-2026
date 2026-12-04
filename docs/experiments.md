@@ -1993,6 +1993,66 @@ shipping it took (2026-12-03):
   `--force`; each meter's beats kept in the manifest. Order: `pm2s_hos`, then `nl_v6 --force` (its
   component onset F1 is 0.002 below `nl_gq_mc`'s), then `meter_v4_gq_pmhs --force`.
 
+### Seventeenth round design (2026-12-03)
+
+`pace/v2_round17.sh` (pace/README.md 4ai, 13 jobs, nothing published). Two changes to the release
+(`nl_v6 + meter_v4_gq_pmhs` on `pm2s_hos`'s beats), each measured alone and together on the whole pieces.
+
+Where the error is. Onset F1 of the release's labeller on ASAP's whole pieces by grid: 0.857 on the true
+grid, 0.697 with the oracle meter on the tracked beats, 0.488 on the meter model's grid. The meter model
+on tracked beats costs more than the beats do, and the beats cost more than the labeller.
+
+**A. The labeller for the beats it is given (`nl_v6_pmhs`).** `nl_v6` was trained with Beat This!'s
+fitted errors (`configs/beat_noise.json`), and `tune_beat_decode.py` tuned its beat decoding on the
+same file. The release gives it PM2S's beats. Matching the labeller's grid noise to the tracker was
+round 3's largest single gain. Round 7's `nl_base_gn_pm` (the released PM2S's noise) ran on another
+account and was never reported, so this has not been measured for PM2S. On "A Cruel Angel's Thesis"
+(the user's pop test), `nl_v6` writes triplets in 23% of the beats, against 4.1% in Gangqinpu's
+references (4.1% predicted on Gangqinpu, 14.5% in the classical sets). Most of them are notes played
+on straight positions, between 2/3 and 3/4 of a beat, which the beat decoding's timing weight (4)
+cannot separate. `nl_v6_pmhs` is `nl_v6`'s recipe with `--beat-noise configs/beat_noise_pm2s_hos.json`.
+`tune_beat_decode.py` now reads the labeller's own training noise from its `config.json` (`--beat-noise`
+overrides it) and records it in `beat_decode.json`. A labeller trained with the default file is tuned as
+before.
+
+**B. Meter ensembles for PM2S's beats.** Meter seeds of one recipe differ by up to 0.09 time-signature
+accuracy and ~0.9 MUSTER on whole pieces. Round 12's pilot: three seeds averaged beat one by 0.49-0.71
+MUSTER on real ASAP with PM2S meters. Round 11's `ens3t` (Beat This!) did -0.90 on real ASAP. Neither
+shipped, because the release held one checkpoint per slot. This account has one seed of each PM2S
+recipe (`meter_v4_gq_pmhs`, `meter_v6_pmhs`). Two more seeds of `meter_v6_pmhs` (`--seed 1`, `2`), then:
+
+| ensemble | members |
+|---|---|
+| `meter_pmhs_ens3` | `meter_v4_gq_pmhs`, `meter_v6_pmhs`, `meter_v6_pmhs_s1` |
+| `meter_pmhs_ens4` | the same, and `meter_v6_pmhs_s2` |
+| `meter_v6_pmhs_ens3` | `meter_v6_pmhs`, `_s1`, `_s2` |
+
+Each ensemble gets its own decoder, tuned on PM2S's errors (`ENS_KIND=pm2s`). Mixing recipes keeps the
+release's model in the two larger ones (alone, `meter_v6_pmhs` was +0.67 / +1.14* worse on ASAP). The
+one-recipe ensemble shows whether the averaging or the v4 member carries the gain.
+
+To ship one: `src/meter.py pack_ensemble` writes the members' weights and configs into one checkpoint,
+and `load_meter` reads it as a `MeterEnsemble`. `scripts/export_models.py` packs an ensemble run (an
+`ensemble.json`, no `best.pt`) and records the members' common beats in its `config.json`.
+`src/pipeline.py meter_beats` reads an ensemble's beats from that record, or from the members, and
+refuses members trained for different beats. `scripts/publish_model.py` checks each member (trained,
+configured, for a tracker the demo has) and that all share one beat source. Tests:
+`tests/test_round17.py` (the recipes, the tuning noise, packing, export, the pipeline on a packed
+slot, publishing through the gate, the batch's jobs and dependencies, the pairs).
+
+**Systems** (the release's configuration, `tidy,d95,bd,pm,rpm`; ASAP real and clean, Gangqinpu
+recordings and aligned notes):
+- `nl_v6_pmhs + meter_v4_gq_pmhs` (A);
+- `nl_v6 + meter_pmhs_ens3`, `+ meter_pmhs_ens4`, `+ meter_v6_pmhs_ens3` (B);
+- `nl_v6_pmhs + meter_pmhs_ens4` (A and B);
+- `nl_v6 + meter_v6_pmhs_s1`, `+ _s2`: each new seed alone (with round 16's `nl_v6 + meter_v6_pmhs`, the
+  seed spread: how far chance alone moves a system).
+
+Pairs (`scripts/compare_systems.py R17_PAIRS`): each of these against the release; `nl_v6_pmhs`
+against `nl_v6` on `meter_pmhs_ens4`; `meter_v6_pmhs_ens3` against `meter_v6_pmhs`; `nl_v6 +
+meter_pmhs_ens4` against the best seq2seq (Gangqinpu). A change ships if it is better beyond chance on a condition and worse
+on none, and beats the seed spread. Picked on these test sets, as the release was.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A

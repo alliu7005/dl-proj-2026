@@ -244,7 +244,7 @@ def test_job_flags():
     assert "--beat-noise configs/beat_noise_pm2s_ho.json" in flags and "--tracked pm2s" in flags
     assert "--real-beats simulated" in flags and "--gangqinpu-share 0.5" in flags
     assert ev == "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_ho.json"
-    assert runs.split() == ["meter_v4_gq_pm", "meter_v4_gq_pmho", "meter_v4_gq_pmhs"]
+    assert runs.split()[:3] == ["meter_v4_gq_pm", "meter_v4_gq_pmho", "meter_v4_gq_pmhs"]   # later rounds add theirs after
     r = subprocess.run([shutil.which("bash"), "-c", script.replace("pmho", "pmhs")], cwd=ROOT, env=batch_env(),
                        capture_output=True, text=True)
     flags, ev, _ = r.stdout.strip().splitlines()

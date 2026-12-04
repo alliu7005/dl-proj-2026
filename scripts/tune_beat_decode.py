@@ -4,8 +4,8 @@
     python scripts/tune_beat_decode.py --run nl_gq --splits val --windows 200 --no-write
 
 The labeller runs once over the validation windows (the grid with the beat tracker's timing
-errors, configs/beat_noise.json, as the labeller was validated in training; --grid-noise 0: the
-true grid); then every setting of the decoding is scored on the same predictions: the share of the
+errors, as the labeller was validated in training: the --beat-noise it trained with, from its
+config.json, else configs/beat_noise.json; --grid-noise 0: the true grid); then every setting of the decoding is scored on the same predictions: the share of the
 labelled score notes whose bar correction, quarter and split are all right ("position accuracy"),
 and of those whose written length is right. The setting with the best position accuracy, averaged
 over the splits (each split counts once), is written to <run>/beat_decode.json (V2Pipeline reads
@@ -109,6 +109,20 @@ def score(preds: list[dict], p: BeatDecode | None, fams: Families) -> dict:
             "triplet_beats_true": trip_true / max(beats_true, 1), "notes": n_pos}
 
 
+DEFAULT_NOISE = "configs/beat_noise.json"
+
+
+def trained_noise(run: Path) -> str:
+    """The tracker errors a labeller trained with (scripts/train_labeller.py --beat-noise, in its
+    config.json's args): a labeller for PM2S's beats is tuned on PM2S's errors. Older runs, or none
+    recorded: Beat This!'s (configs/beat_noise.json, every labeller's before round 7)."""
+    try:
+        a = json.loads((Path(run) / "config.json").read_text()).get("args") or {}
+    except (OSError, ValueError):
+        return DEFAULT_NOISE
+    return str(a.get("beat_noise") or DEFAULT_NOISE)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--run", required=True)
@@ -117,7 +131,9 @@ def main(argv=None):
     ap.add_argument("--windows", type=int, default=600, help="validation windows per split (a fixed random draw)")
     ap.add_argument("--grid-noise", type=float, default=1.0,
                     help="share of windows whose true grid gets the tracker's timing errors (0: the true grid)")
-    ap.add_argument("--beat-noise", default="configs/beat_noise.json")
+    ap.add_argument("--beat-noise", default=None,
+                    help="the tracker errors the grid gets (default: the ones the labeller trained with, its "
+                         "config.json's beat_noise; else configs/beat_noise.json, Beat This!'s)")
     ap.add_argument("--weights", default=",".join(str(w) for w in WEIGHTS))
     ap.add_argument("--prior-file", default=None, help="the rhythm prior (scripts/fit_rhythm_prior.py); none: not tried")
     ap.add_argument("--priors", default="0.5,1,2,4", help="its weights tried (with --prior-file)")
@@ -148,6 +164,8 @@ def main(argv=None):
     if (mspace.n_sub, mspace.n_dur) != (cfg.n_sub, cfg.n_dur):
         raise SystemExit(f"{mvocab} gives {mspace.n_sub} splits / {mspace.n_dur} lengths, the labeller has "
                          f"{cfg.n_sub} / {cfg.n_dur}: put the vocab.json it trained on next to it")
+    args.beat_noise = args.beat_noise or trained_noise(run)
+    print(f"grid: {args.grid_noise:g} of the windows with {args.beat_noise}'s tracker errors", flush=True)
     gnoise = GridNoise.from_json(args.beat_noise, args.grid_noise) if args.grid_noise > 0 else None
     preds, fams = {}, None
     for split in args.splits.split(","):
@@ -199,6 +217,7 @@ def main(argv=None):
         out.write_text(json.dumps({"best": best["setting"], "pos_acc": best["pos_acc"], "argmax_pos_acc": base["pos_acc"],
                                    "dur_acc": best["dur_acc"], "argmax_dur_acc": base["dur_acc"],
                                    "splits": list(preds), "windows": args.windows, "grid_noise": args.grid_noise,
+                                   "beat_noise": args.beat_noise,
                                    "ckpt": args.ckpt, "table": table}, indent=1))
         print(f"wrote {out}")
 
