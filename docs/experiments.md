@@ -2053,6 +2053,46 @@ against `nl_v6` on `meter_pmhs_ens4`; `meter_v6_pmhs_ens3` against `meter_v6_pmh
 meter_pmhs_ens4` against the best seq2seq (Gangqinpu). A change ships if it is better beyond chance on a condition and worse
 on none, and beats the seed spread. Picked on these test sets, as the release was.
 
+### Seventeenth round and the fine-tuned Beat This!: results (2026-12-04)
+
+`p17final` and `btfinal` (all jobs completed; `p17tests` failed, so `p17nl` / `p17met1-2` were
+cancelled, and their resume jobs trained every model in full). MUSTER mean error, ASAP real / clean,
+Gangqinpu recordings / aligned notes (all performances; the fine-tuned trackers run on recordings
+only):
+
+| system | ASAP real | ASAP clean | GQ recordings | GQ aligned |
+|---|---|---|---|---|
+| **release**: `nl_v6 + meter_v4_gq_pmhs`, PM2S `pm2s_hos` | **10.12** | **10.39** | 3.76 | 3.62 |
+| `nl_v6_pmhs + meter_v4_gq_pmhs` (A) | 10.84 | 11.18 | 3.89 | 3.83 |
+| `nl_v6 + meter_pmhs_ens3` (B) | 10.78 | 11.05 | **3.75** | 3.67 |
+| `nl_v6 + meter_pmhs_ens4` (B) | 10.18 | 10.74 | 3.81 | **3.61** |
+| `nl_v6 + meter_v6_pmhs_ens3` (B) | 10.61 | 11.35 | 3.87 | 3.77 |
+| `nl_v6_pmhs + meter_pmhs_ens4` (A + B) | 10.87 | 11.42 | 3.88 | 3.82 |
+| `nl_v6 + meter_v6_ft`, fine-tuned Beat This! | 12.26 | - | 4.12 | 4.32 |
+| `nl_v6 + meter_v6_ftm`, multi-task fine-tune | 11.98 | - | 4.13 | 4.46 |
+| `nl_v6 + meter_v6`, released Beat This! | 12.41 | 14.26 | 3.86 | 4.31 |
+
+Paired against the release (A minus release; * = 95% interval clear of 0):
+- **A, `nl_v6_pmhs`:** +0.72*, +0.79*, +0.12*, +0.20*. It is worse everywhere. Its component onset
+  F1 on the true grid is already 0.002-0.006 below `nl_v6`'s on every classical set (Gangqinpu
+  +0.004). Training on PM2S's fitted errors, and tuning its beat decoding on them, does not repeat
+  round 3's gain from matching the tracker.
+- **B, ensembles:** `ens3` +0.66*, +0.66*, -0.01, +0.04; `ens4` +0.05, +0.35, +0.05, -0.01;
+  `v6_ens3` +0.48, +0.96*, +0.10, +0.15. None is better anywhere. Every `meter_v6_pmhs` seed alone is
+  worse than the release's meter (+0.75* / +1.16* / +2.21* on ASAP real), so averaging them with it
+  dilutes it. Round 12's gains came from seeds of one strong recipe. The three v6 seeds averaged
+  against their first: -0.27, -0.12, +0.09, +0.12 (level).
+- **A and B together:** +0.74*, +1.03*, +0.12, +0.19*.
+- **Fine-tuned Beat This! with its own meter model:** `ft` +2.13*, +0.35*, +0.69*; `ftm` +1.85*,
+  +0.37*, +0.83*. Against the released Beat This! with `meter_v6` they are level (-0.15 / -0.43 real,
+  +0.26 / +0.27 Gangqinpu recordings), and the release's models on their beats alone are level too.
+  The fine-tune does not track better than the released Beat This! on these tests, and PM2S stays
+  far ahead on ASAP.
+- `nl_v6 + meter_pmhs_ens4` against seq2seq (Gangqinpu): -0.06, -0.74, -0.06, -0.37*.
+
+Verdict: the release stays as it is. Nothing from round 17 or `pace/v2_btft.sh` is published. The
+shipping code (`beat_this_ft` slot, packed ensembles) stays for a future winner.
+
 ### Shipping the fine-tuned Beat This! (2026-12-04)
 
 `pace/v2_btft.sh`'s whole pieces pair `nl_v6 + meter_v6_ft` (`_ftm`) against the Beat This! systems
