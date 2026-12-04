@@ -234,7 +234,7 @@ def test_job_flags():
     if shutil.which("bash") is None:
         print("  (skipped: no bash)")
         return
-    script = ('source <(sed -n "/^meter_flags()/,/^}/p;/^meter_eval_flags()/,/^}/p" pace/v2_jobs.sh); '
+    script = ('eval "$(sed -n "/^meter_flags()/,/^}/p;/^meter_eval_flags()/,/^}/p" pace/v2_jobs.sh)"; '
               'meter_flags meter_v4_gq_pmho; meter_eval_flags meter_v4_gq_pmho; '
               'eval "$(grep "^PM2S_RUNS=" pace/v2_jobs.sh)"; echo "$PM2S_RUNS"')
     from tests.batch_env import batch_env
@@ -244,7 +244,7 @@ def test_job_flags():
     assert "--beat-noise configs/beat_noise_pm2s_ho.json" in flags and "--tracked pm2s" in flags
     assert "--real-beats simulated" in flags and "--gangqinpu-share 0.5" in flags
     assert ev == "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_ho.json"
-    assert runs.split() == ["meter_v4_gq_pm", "meter_v4_gq_pmho", "meter_v4_gq_pmhs"]
+    assert {"meter_v4_gq_pm", "meter_v4_gq_pmho", "meter_v4_gq_pmhs"} <= set(runs.split())   # later rounds added theirs
     r = subprocess.run([shutil.which("bash"), "-c", script.replace("pmho", "pmhs")], cwd=ROOT, env=batch_env(),
                        capture_output=True, text=True)
     flags, ev, _ = r.stdout.strip().splitlines()
