@@ -187,9 +187,10 @@ def loss_of(model, x, yb, yd, yt, m):
 
 
 def validate(model, groups: dict, device) -> dict:
-    """Post-processed beats (as at test) against the ground truth, per validation source."""
+    """Post-processed beats (as at test) against the ground truth, per validation source. ``model``: or a tracker."""
+    tracker = model if isinstance(model, PM2SBeats) else PM2SBeats(model=model, device=str(device))
+    model = tracker.model
     model.eval()
-    tracker = PM2SBeats(model=model, device=str(device))
     out = {}
     with torch.no_grad():
         for name, exs in groups.items():

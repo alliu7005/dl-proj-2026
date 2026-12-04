@@ -43,7 +43,11 @@ def runs(tokens: list[str]) -> set[bytes]:
     for on, pitch, _, _, grace, tie, *_ in flatten(tokens)[0]:
         if not grace and not tie:
             by[on].add(pitch)
-    chords = [sorted(by[o]) for o in sorted(by)]
+    return fingerprints([sorted(by[o]) for o in sorted(by)])
+
+
+def fingerprints(chords: list) -> set[bytes]:
+    """Of the pitches struck at each onset, in order."""
     out = set()
     for k in range(len(chords) - N + 1):
         run = chords[k:k + N]

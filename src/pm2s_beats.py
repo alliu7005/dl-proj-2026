@@ -248,18 +248,25 @@ def complement(beats: np.ndarray, penalty: float = 1.0) -> np.ndarray:
 
 
 class PM2SBeats:
-    """PM2S's beat tracker, loaded once: ``tracker(notes)`` -> (beat times, downbeat flags)."""
+    """PM2S's beat tracker, loaded once: ``tracker(notes)`` -> (beat times, downbeat flags). A NoteBeats checkpoint
+    (src/note_beats.py) runs that model and its decoder instead."""
 
     def __init__(self, weights: str | Path | None = None, device: str = "cpu", model=None):
         """``model``: a model in memory instead of a checkpoint (scripts/train_pm2s.py validates
         with it; left in the mode it is in)."""
         import torch
+        self.decoder = None      # NoteBeats: its decoder's settings
         if model is not None:
             self.model, self.device, self.weights = model, device, "(in memory)"
             return
         path = fetch_weights(Path(weights) if weights else default_weights_path())
-        self.model = _model()
-        self.model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        if state.get("arch") == "note_beats":
+            from .note_beats import from_checkpoint
+            self.model, self.decoder = from_checkpoint(state)
+        else:
+            self.model = _model()
+            self.model.load_state_dict(state)
         self.model.to(device).eval()
         self.device, self.weights = device, str(path)
 
@@ -269,6 +276,10 @@ class PM2SBeats:
         n = np.asarray(notes, np.float64)
         n = n[np.argsort(n[:, 1], kind="stable")]
         seq = np.stack([n[:, 0], n[:, 1], np.maximum(n[:, 2] - n[:, 1], 0.0), n[:, 3]], axis=1).astype(np.float32)
+        if self.decoder is not None:
+            from .note_beats import outputs
+            b, d, _ = outputs(self.model, seq, self.device)
+            return 1 / (1 + np.exp(-b)), 1 / (1 + np.exp(-d)), seq[:, 1].astype(np.float64)
         with torch.no_grad():
             b, d = self.model(torch.from_numpy(seq).unsqueeze(0).to(self.device))
         return b[0].float().cpu().numpy(), d[0].float().cpu().numpy(), seq[:, 1].astype(np.float64)
@@ -276,7 +287,18 @@ class PM2SBeats:
     def __call__(self, notes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         if len(notes) < 2:
             return np.zeros(0), np.zeros(0, bool)
+        if self.decoder is not None and self.decoder["kind"] == "search":
+            from .note_beats import decode, outputs
+            n = np.asarray(notes, np.float64)
+            n = n[np.argsort(n[:, 1], kind="stable")]
+            seq = np.stack([n[:, 0], n[:, 1], np.maximum(n[:, 2] - n[:, 1], 0.0), n[:, 3]], axis=1)
+            return decode(*outputs(self.model, seq, self.device), seq[:, 1], self.decoder)
         b, d, onsets = self.probabilities(notes)
+        return self.pm2s_beats(b, d, onsets)
+
+    @staticmethod
+    def pm2s_beats(b, d, onsets) -> tuple[np.ndarray, np.ndarray]:
+        """PM2S's post-processing -> (beat times, downbeat flags)."""
         beats, downbeats = postprocess(b, d, onsets)
         beats = np.asarray(beats, np.float64)
         down = np.zeros(len(beats), bool)

@@ -1475,3 +1475,19 @@ git pull && bash pace/successor.sh
 ```
 
 It queues behind `pace/borrow.sh` if that is queued. `outputs/successor/report.md` after `y_report`.
+
+## NoteBeats: a new beat tracker on notes, for pop (8-10 jobs, independent of the two batches above)
+
+`src/note_beats.py`: a transformer over up to 2,048 notes (PM2S is trained on 500) with beat, downbeat and beat length
+outputs, and one search over the whole piece that uses all three. `pace/note_beats.sh` trains it on PM2S's data
+(`nb_base`: the architecture alone), with pop rhythms made from that data (`nb_pop`), two seeds each, and with PDMX scores
+rendered as performances (`nb_syn`: more songs; scores that share music with a validation or test piece are dropped).
+The decoder settings and the best run are chosen on validation; then the test splits and whole pieces against `pm2s_hos`.
+
+```bash
+ls data/raw/pdmx/mxl | wc -l                     # 0 or an error: python scripts/fetch_pdmx.py --max 20000 (for nb_syn)
+git pull && bash pace/note_beats.sh
+```
+
+`outputs/note_beats/beats.md` after `n_beats`, `outputs/note_beats/report.md` after `n_report`. A job cut off by its time
+limit: the same command again once none of them is queued.
