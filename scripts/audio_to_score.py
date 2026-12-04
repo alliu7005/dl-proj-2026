@@ -50,7 +50,8 @@ def main():
                     help="v2: where the beats come from: auto (default: the tracker the meter model was trained for), "
                          "Beat This! (the recording; a MIDI file rendered to audio) or PM2S on the notes (src/pm2s_beats.py)")
     ap.add_argument("--pm2s", default=default_path("pm2s"),
-                    help="v2: PM2S's weights (default: the release's, models/pm2s/; PM2S's released ones if missing)")
+                    help="v2: PM2S's weights (default: the release's, models/pm2s/; PM2S's published ones if missing; "
+                         "'released': the published ones, downloaded once from Zenodo)")
     ap.add_argument("--no-tidy", action="store_true",
                     help="v2: keep written lengths that run just past the next onset (default: trim them)")
     ap.add_argument("--no-glissando", action="store_true", help="v2: write each note of a glissando, not its first and last joined by a gliss. line")
@@ -84,7 +85,7 @@ def main():
                           grid_tempo=GRID_TEMPO and not args.constant_tempo,
                           pkspell=args.pkspell, engraving=args.engraving, swing=SWING and not args.no_swing,
                           dur_chooser=args.dur_chooser, one_meter=None if args.no_one_meter else ONE_METER,
-                          beat_source=args.beats, pm2s_weights=args.pm2s if Path(args.pm2s).exists() else None)
+                          beat_source=args.beats, pm2s_weights=args.pm2s if args.pm2s == "released" or Path(args.pm2s).exists() else None)
     else:
         pipe = ScorePipeline(args.ckpt, args.vocab, args.device)
     print(f"model: {pipe.info}", flush=True)

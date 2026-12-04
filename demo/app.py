@@ -4,6 +4,7 @@
     python demo/app.py --device cpu --port 8000
     python demo/app.py --labeller outputs/runs/nl_base_gn/best.pt --meter outputs/runs/meter_v4_gq/best.pt
     python demo/app.py --no-update                        # models/ as it is (no Hugging Face check)
+    python demo/app.py --pm2s released                    # v2 on PM2S's published weights, not our retrained ones
 
 The models: models/, else the training runs in outputs/runs/ (src/release.py default_path). At
 start the demo brings models/ to the Hugging Face repo's current default (src/release.py HF_REPO,
@@ -182,11 +183,12 @@ def load_pipes(paths: dict, vocab, device, tidy: bool, log=print, glissando: boo
                one_meter: float | None = ONE_METER, dur_chooser: bool = DUR_CHOOSER) -> dict:
     """{"v2": V2Pipeline, "seq2seq": ScorePipeline} for the checkpoints that exist. v2's beats: the
     tracker its meter model was trained for (beat_source auto), PM2S with paths["pm2s"] when it
-    exists (else $PM2S_WEIGHTS / PM2S's released weights, and the results say it is not the meter's)."""
+    exists, PM2S's published weights with paths["pm2s"] == "released" (else $PM2S_WEIGHTS / the published
+    weights); weights other than the meter model's are said in the log and in every result's errors."""
     pipes = {}
     if Path(paths["labeller"]).exists() and Path(paths["meter"]).exists():
         pm2s = paths.get("pm2s")
-        pm2s = pm2s if pm2s and Path(pm2s).exists() else None
+        pm2s = pm2s if pm2s == "released" or (pm2s and Path(pm2s).exists()) else None
         log(f"loading v2: {paths['labeller']} + {paths['meter']} ...")
         pipes["v2"] = V2Pipeline(paths["labeller"], paths["meter"], vocab, device, tidy=tidy, glissando=glissando,
                                  timing_check=timing_check, readable=readable, fix_jumps=fix_jumps,
@@ -237,7 +239,8 @@ def main(argv=None):
     ap.add_argument("--labeller", default=None, help="v2: the note labeller (default: the release's)")
     ap.add_argument("--meter", default=None, help="v2: the meter model (default: the release's)")
     ap.add_argument("--pm2s", default=None,
-                    help="v2: PM2S's weights, for a meter model trained for PM2S's beats (default: the release's)")
+                    help="v2: PM2S's weights, for a meter model trained for PM2S's beats (default: the release's, "
+                         "models/pm2s/; 'released': PM2S's published weights, downloaded once from Zenodo)")
     ap.add_argument("--update-every", type=float, default=60,
                     help="minutes between checks for a newer default on Hugging Face (0 = only at start)")
     ap.add_argument("--no-update", action="store_true", help="never check Hugging Face: models/ as it is")
