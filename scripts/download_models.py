@@ -6,10 +6,12 @@ manifest's sha256. The demo and scripts/audio_to_score.py use models/ when it is
     python scripts/download_models.py --check            # only check what is in models/ already
     python scripts/download_models.py --run meter_v4_gql # an archived run -> models/runs/meter_v4_gql/
 
-Only the default models are fetched (manifest.json, the model card and each slot's folder), not the
-archive of every published run (runs/, scripts/publish_model.py). ``update()`` is what the demo calls
+Only the default models are fetched (manifest.json, the model card and each slot's folder), and the
+published runs the demo's extra systems need (src/release.py EXTRA_SYSTEMS: runs/<run>/ for each, when
+the repo has it), not the archive of every published run (runs/, scripts/publish_model.py). ``update()`` is what the demo calls
 when it starts and every hour: it downloads only when the repo's manifest differs from models/'s, so
-a new default (publish_model.py promotes a better run when its training finishes) arrives by itself.
+a new default (publish_model.py promotes a better run when its training finishes) arrives by itself,
+and so does an extra system's run once it is published (or when its file here does not match).
 
 A private repo needs a token: `hf auth login` once (or HF_TOKEN in the environment).
 """
@@ -22,9 +24,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.release import HF_REPO, MODELS, RELEASE, ROOT  # noqa: E402
+from src.release import HF_REPO, MODELS, RELEASE, ROOT, extra_runs  # noqa: E402
 
-DEFAULT_FILES = ["manifest.json", "README.md"] + [f"{slot}/*" for slot in RELEASE]   # not runs/
+# not runs/: only the runs the extra systems need
+DEFAULT_FILES = ["manifest.json", "README.md"] + [f"{slot}/*" for slot in RELEASE] + [f"{r}/*" for r in extra_runs()]
 
 
 def sha256(path: Path) -> str:
@@ -51,6 +54,20 @@ def verify(out: Path) -> list[str]:
     return bad
 
 
+def missing_extras(out: Path, manifest: dict) -> list[str]:
+    """The extra systems' runs the repo has (its manifest's archive) that ``out`` lacks, or holds a model.pt
+    of that does not match (the archive keeps each run's model.pt sha256)."""
+    bad = []
+    for r in extra_runs():
+        sha = (manifest.get("archive") or {}).get(r.split("/", 1)[1], {}).get("sha256")
+        if not sha:
+            continue   # not published: the system is left out
+        p = out / r / "model.pt"
+        if not p.exists() or sha256(p) != sha:
+            bad.append(r)
+    return bad
+
+
 def fetch(repo: str, out: Path, revision: str | None = None, allow=None, hub=None) -> None:
     if hub is None:
         import huggingface_hub as hub
@@ -72,19 +89,24 @@ def update(repo: str = HF_REPO, out: Path = ROOT / MODELS, hub=None, log=print) 
         local = json.loads(mf.read_text()) if mf.exists() else None
         files = lambda m: {k: v.get("files") for k, v in m.get("models", {}).items()}  # noqa: E731
         same = local is not None and files(local) == files(remote)
-        if same and not verify(Path(out)):
+        extras = missing_extras(Path(out), remote)
+        if same and not verify(Path(out)) and not extras:
             if local.get("settings") != remote.get("settings"):   # the rule verdict changed: no files to fetch
                 mf.write_text(json.dumps(remote, indent=1))
                 log(f"models: {repo}'s settings changed (rules: {remote.get('settings', {}).get('rules')})")
                 return True
             return False
         log(f"models: {repo} has release {remote.get('release')} (here: "
-            f"{local.get('release') if local else 'none'}): downloading")
+            f"{local.get('release') if local else 'none'}): downloading"
+            + (f" (with {', '.join(extras)} for the demo's extra systems)" if extras else ""))
         fetch(repo, Path(out), hub=hub)
         bad = verify(Path(out))
         if bad:
             log("models: the download does not match its manifest: " + "; ".join(bad[:3]))
             return False
+        still = missing_extras(Path(out), remote)
+        if still:   # the release itself is fine: only those systems are left out
+            log(f"models: {', '.join(still)} did not download whole (the demo leaves its system out)")
         log(f"models: now release {remote.get('release')}")
         return True
     except Exception as e:  # noqa: BLE001

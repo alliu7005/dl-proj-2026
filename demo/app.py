@@ -24,6 +24,11 @@ Two systems, chosen per upload on the page (each loaded if its checkpoints exist
            recording (--beat-this-ft; models/beat_this_ft/, since 2026-12-04)
   seq2seq  the Scoreformer writing the score window by window (ScorePipeline; --ckpt), with its
            context modes
+and the extra systems of src/release.py EXTRA_SYSTEMS, each a v2 pipeline with its own models (downloaded
+with the release: published runs, models/runs/<run>/; else the training runs in outputs/), loaded when
+they are there (--no-extra-systems: not):
+  v2_btft  v2 on our fine-tuned Beat This!'s beats (its meter model meter_v6_ftm, the tracker bt_ftm_full;
+           the release's labeller): worse than v2 on the benchmark, there to compare by ear
 Everything runs in this process (Transkun, Beat This!, the models; on the GPU if there is one, else
 the CPU); the page only uploads the file and shows the result. Jobs run one at a time in a
 background thread; outputs go to outputs/demo/<job id>/ (input, transcription.mid, tokens.txt,
@@ -51,13 +56,19 @@ from fastapi.responses import FileResponse, HTMLResponse  # noqa: E402
 
 from src.pipeline import AUDIO_EXT, MIDI_EXT, MODES, ScorePipeline, V2Pipeline  # noqa: E402
 from src.release import (BEAT_DECODE, DELETE_ABOVE_MIDI, DUR_CHOOSER, FIX_JUMPS, GLISSANDO, GRID_TEMPO,  # noqa: E402
-                         MODELS, ONE_METER, READABLE, RELEASE, SWING, TEMPO_MARKS, TIDY, TIMING_BEATS, TIMING_CHECK,
-                         TWO_VOICES, default_path)  # the decided rules' defaults; their published verdict: rule_settings
+                         EXTRA_SYSTEMS, MODELS, ONE_METER, READABLE, RELEASE, SWING, TEMPO_MARKS, TIDY, TIMING_BEATS,
+                         TIMING_CHECK, TWO_VOICES, default_path, extra_paths)  # the decided rules' defaults; their published verdict: rule_settings
 
 MAX_MB = 100
 STAGES = {"transcribe": (0.0, 0.45), "beats": (0.45, 0.5), "grid": (0.5, 0.55), "score": (0.55, 0.95),
           "engrave": (0.95, 1.0)}
-SYSTEMS = ("v2", "seq2seq")  # in order of preference for the default
+SYSTEMS = ("v2", "seq2seq")  # in order of preference for the default; then EXTRA_SYSTEMS (src/release.py)
+ALL_SYSTEMS = (*SYSTEMS, *EXTRA_SYSTEMS)
+
+
+def is_v2(system: str) -> bool:
+    """A v2 pipeline (the release's, or an extra system's): its options are v2's."""
+    return system == "v2" or system in EXTRA_SYSTEMS
 # v2: when to leave a performed note out as a transcription error (the labeller's p(delete) above it).
 # Transkun adds a note that was not played for 0.19% of notes (configs/noise_stats.json halluc_rate);
 # at the trained 0.5 the labeller leaves out 4.6% of a real recording's notes, a third of them score
@@ -69,10 +80,10 @@ DOWNLOAD_NAMES = {"musicxml": "score.musicxml", "score_midi": "score.mid",
 
 
 def create_app(pipes: dict, out_root: Path, default: str | None = None) -> FastAPI:
-    """``pipes``: {"v2": V2Pipeline, "seq2seq": ScorePipeline}, either or both."""
+    """``pipes``: {"v2": V2Pipeline, "seq2seq": ScorePipeline, and any of EXTRA_SYSTEMS: V2Pipeline}, any of them."""
     if not pipes:
         raise ValueError("no system to serve")
-    default = default if default in pipes else next(s for s in SYSTEMS if s in pipes)
+    default = default if default in pipes else next(s for s in (*ALL_SYSTEMS, *pipes) if s in pipes)
     app = FastAPI(title="Piano to score demo")
     jobs: dict[str, dict] = {}
     todo: queue.Queue = queue.Queue()
@@ -94,7 +105,7 @@ def create_app(pipes: dict, out_root: Path, default: str | None = None) -> FastA
 
             try:
                 pipe = pipes[job["system"]]
-                if job["system"] == "v2":
+                if is_v2(job["system"]):
                     d = DELETE[job["delete"]]
                     if job["delete"] == "sure" and job.get("is_midi"):   # no transcription errors to keep out
                         d = DELETE_ABOVE_MIDI
@@ -184,30 +195,48 @@ def load_pipes(paths: dict, vocab, device, tidy: bool, log=print, glissando: boo
                timing_check: bool = TIMING_CHECK, readable: bool = READABLE, fix_jumps: bool = FIX_JUMPS,
                timing_beats: bool = TIMING_BEATS, beat_decode: bool = BEAT_DECODE, two_voices: bool = TWO_VOICES,
                tempo_marks: bool = TEMPO_MARKS, grid_tempo: bool = GRID_TEMPO, swing: bool = SWING,
-               one_meter: float | None = ONE_METER, dur_chooser: bool = DUR_CHOOSER) -> dict:
+               one_meter: float | None = ONE_METER, dur_chooser: bool = DUR_CHOOSER, extras: bool = True) -> dict:
     """{"v2": V2Pipeline, "seq2seq": ScorePipeline} for the checkpoints that exist. v2's beats: the
     tracker its meter model was trained for (beat_source auto), PM2S with paths["pm2s"] when it
     exists, PM2S's published weights with paths["pm2s"] == "released" (else $PM2S_WEIGHTS / the published
     weights), our fine-tuned Beat This! with paths["beat_this_ft"] when it exists (else the meter's run in
     outputs/beat_this/); weights other than the meter model's are said in the log and in every result's
-    errors."""
+    errors. ``extras``: also each of src/release.py EXTRA_SYSTEMS whose models are here (extra_paths),
+    with the same settings; one that fails to load is left out (said in the log), the others still serve."""
     pipes = {}
+    settings = dict(tidy=tidy, glissando=glissando, timing_check=timing_check, readable=readable, fix_jumps=fix_jumps,
+                    timing_beats=timing_beats, beat_decode=beat_decode, two_voices=two_voices,
+                    tempo_marks=tempo_marks, grid_tempo=grid_tempo, swing=swing, one_meter=one_meter,
+                    dur_chooser=dur_chooser, beat_source="auto")
+
+    def beats_log(name, p):
+        log(f"{name} beats: {p.beat_source}" + (f" ({p.info['pm2s']})" if p.beat_source == "pm2s" else "")
+            + (f" ({p.info['beat_this_ft']})" if p.beat_source == "beat_this_ft" else "")
+            + (f"; WARNING: {p.beat_warning}" if p.beat_warning else ""))
     if Path(paths["labeller"]).exists() and Path(paths["meter"]).exists():
         pm2s = paths.get("pm2s")
         pm2s = pm2s if pm2s == "released" or (pm2s and Path(pm2s).exists()) else None
         log(f"loading v2: {paths['labeller']} + {paths['meter']} ...")
-        pipes["v2"] = V2Pipeline(paths["labeller"], paths["meter"], vocab, device, tidy=tidy, glissando=glissando,
-                                 timing_check=timing_check, readable=readable, fix_jumps=fix_jumps,
-                                 timing_beats=timing_beats, beat_decode=beat_decode, two_voices=two_voices,
-                                 tempo_marks=tempo_marks, grid_tempo=grid_tempo, swing=swing,
-                                 one_meter=one_meter, dur_chooser=dur_chooser, beat_source="auto",
-                                 pm2s_weights=pm2s, bt_ft_weights=paths.get("beat_this_ft"))
-        v2 = pipes["v2"]
-        log(f"v2 beats: {v2.beat_source}" + (f" ({v2.info['pm2s']})" if v2.beat_source == "pm2s" else "")
-            + (f" ({v2.info['beat_this_ft']})" if v2.beat_source == "beat_this_ft" else "")
-            + (f"; WARNING: {v2.beat_warning}" if v2.beat_warning else ""))
+        pipes["v2"] = V2Pipeline(paths["labeller"], paths["meter"], vocab, device, pm2s_weights=pm2s,
+                                 bt_ft_weights=paths.get("beat_this_ft"), **settings)
+        beats_log("v2", pipes["v2"])
     else:
         log(f"no v2 ({paths['labeller']} / {paths['meter']} missing)")
+    for name in (EXTRA_SYSTEMS if extras else ()):
+        xp = extra_paths(name)
+        missing = [p for p in xp.values() if not Path(p).exists()]
+        if missing:
+            log(f"no {name} ({', '.join(missing)} missing: scripts/publish_model.py --no-promote publishes its runs)")
+            continue
+        try:
+            log(f"loading {name}: {xp['labeller']} + {xp['meter']}, beats from {xp['beat_this_ft']} ...")
+            pipes[name] = V2Pipeline(xp["labeller"], xp["meter"], vocab, device, bt_ft_weights=xp["beat_this_ft"],
+                                     **settings)
+            pipes[name].info["what"] = EXTRA_SYSTEMS[name]["what"]
+            beats_log(name, pipes[name])
+        except Exception as e:  # noqa: BLE001  (the release's systems still serve)
+            pipes.pop(name, None)
+            log(f"no {name}: {type(e).__name__}: {e}")
     if Path(paths["ckpt"]).exists():
         log(f"loading seq2seq: {paths['ckpt']} ...")
         pipes["seq2seq"] = ScorePipeline(paths["ckpt"], vocab, device)
@@ -273,7 +302,9 @@ def main(argv=None):
     ap.add_argument("--no-two-voices", action="store_true", help="v2: each note into the first voice free when it starts, however many voices that takes (not two to a staff, ordered by pitch)")
     ap.add_argument("--no-tempo-marks", action="store_true", help="v2: print no tempo marks in the MusicXML (src/tempo.py)")
     ap.add_argument("--constant-tempo", action="store_true", help="v2: play the score MIDI at one tempo for the whole piece, not the grid's tempo bar by bar")
-    ap.add_argument("--system", default="v2", choices=list(SYSTEMS), help="the page's default system")
+    ap.add_argument("--system", default="v2", choices=list(ALL_SYSTEMS), help="the page's default system")
+    ap.add_argument("--no-extra-systems", action="store_true",
+                    help="serve only the release's systems (v2, seq2seq), not src/release.py EXTRA_SYSTEMS (v2_btft)")
     ap.add_argument("--vocab", default=None, help="default: next to the checkpoint, else data/processed")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow other machines on the network")
@@ -307,7 +338,9 @@ def main(argv=None):
 
     def paths():
         return {**default_paths(), **given}
-    pipes = load_pipes(paths(), args.vocab, args.device, tidy, log, gliss, readable=rd, two_voices=tv, **rules(), **tempo)
+    extras = not args.no_extra_systems
+    pipes = load_pipes(paths(), args.vocab, args.device, tidy, log, gliss, readable=rd, two_voices=tv, extras=extras,
+                       **rules(), **tempo)
     if not pipes:
         raise SystemExit("no checkpoints found: give --labeller and --meter (v2) and/or --ckpt (seq2seq)")
     for k, p in pipes.items():
@@ -315,7 +348,8 @@ def main(argv=None):
     app = create_app(pipes, Path(args.out), args.system)
     if not args.no_update and args.update_every > 0 and len(given) < len(default_paths()):
         def reload():   # only the models not given on the command line come from the release
-            return load_pipes(paths(), args.vocab, args.device, tidy, log, gliss, readable=rd, two_voices=tv, **rules(), **tempo)
+            return load_pipes(paths(), args.vocab, args.device, tidy, log, gliss, readable=rd, two_voices=tv,
+                              extras=extras, **rules(), **tempo)
         threading.Thread(target=keep_updated, args=(pipes, args.update_every, reload), kwargs={"log": log},
                          daemon=True).start()
         log(f"checking for a newer release every {args.update_every:g} min (--update-every, --no-update)")

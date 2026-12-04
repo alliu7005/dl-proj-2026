@@ -27,13 +27,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.pipeline import BEAT_SOURCES, GUARD_MARGIN, MODES, ScorePipeline, V2Pipeline  # noqa: E402
 from src.release import (DELETE_ABOVE, DELETE_ABOVE_MIDI, DUR_CHOOSER, GLISSANDO, GRID_TEMPO, ONE_METER,  # noqa: E402
-                         READABLE, SWING, TEMPO_MARKS, TIDY, TWO_VOICES, default_path, rule_settings)
+                         EXTRA_SYSTEMS, READABLE, SWING, TEMPO_MARKS, TIDY, TWO_VOICES, default_path, extra_paths,
+                         rule_settings)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help="audio file (wav, mp3, flac, ...) or .mid")
     ap.add_argument("--v2", action="store_true", help="v2: meter model + note labeller (else the seq2seq model)")
+    ap.add_argument("--system", default=None, choices=list(EXTRA_SYSTEMS),
+                    help="v2 with another set of models (src/release.py EXTRA_SYSTEMS; implies --v2): v2_btft, the "
+                         "meter model trained on our fine-tuned Beat This!'s beats (meter_v6_ftm, bt_ftm_full); "
+                         "scripts/download_models.py fetches its models. --labeller / --meter / --beat-this-ft "
+                         "given explicitly still win")
     ap.add_argument("--labeller", default=default_path("v2_labeller"),
                     help="v2: the note labeller (default: models/, else outputs/runs/)")
     ap.add_argument("--meter", default=default_path("v2_meter"), help="v2: the meter model")
@@ -85,6 +91,16 @@ def main():
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
+    if args.system:   # an extra system: its models, unless given explicitly
+        args.v2 = True
+        xp = extra_paths(args.system)
+        for k in ("labeller", "meter", "beat_this_ft"):
+            if getattr(args, k) == ap.get_default(k):
+                setattr(args, k, xp[k])
+        missing = [getattr(args, k) for k in ("labeller", "meter", "beat_this_ft") if not Path(getattr(args, k)).exists()]
+        if missing:
+            ap.error(f"{args.system}: {', '.join(missing)} missing (python scripts/download_models.py fetches them "
+                     f"once they are published)")
     if args.v2:
         rules = rule_settings()   # the benchmark's verdict on the correction rules (src/release.py)
         pipe = V2Pipeline(args.labeller, args.meter, args.vocab, args.device, tidy=TIDY and not args.no_tidy,

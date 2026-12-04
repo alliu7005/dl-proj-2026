@@ -1137,6 +1137,14 @@ tracks recordings and MIDI uploads (rendered, as the meter was trained) with it 
 meter_beats`: `beat_source` `beat_this_ft`). Clean MIDI is not in `bteval`'s scores. To go back:
 `python scripts/publish_model.py --run outputs/runs/meter_v4_gq_pmhs --force` (the slot then sits unused).
 
+Neither won (2026-12-04), so neither is the default. The demo still offers the multi-task one as an
+extra system to compare by ear (`v2_btft`, `src/release.py EXTRA_SYSTEMS`; docs/demo.md). Its two runs
+are archived without touching the release, and `scripts/download_models.py` then fetches them with it:
+
+```bash
+cd ~/scratch/dl-proj-2026 && git pull && source pace/common.sh && python scripts/publish_model.py --run outputs/beat_this/bt_ftm_full --no-promote && python scripts/publish_model.py --run outputs/runs/meter_v6_ftm --no-promote
+```
+
 ## 4w. The pilot: every idea at small scale (before 4v)
 
 Before any full-scale run, `pace/v2_pilot.sh` tries each idea for beating the release cheaply, and

@@ -51,6 +51,44 @@ RELEASE = {
                 "what": "seq2seq score model (sf_base_reg_cab_c128)"},
 }
 
+# Systems the demo offers beside the release's own (v2, seq2seq), each chosen per upload on the page. Each is a
+# v2 pipeline whose models are release slots (a slot name) or published runs (runs/<run>: scripts/publish_model.py
+# archives every run it is given, --no-promote for these), downloaded with the release (scripts/download_models.py)
+# into models/; a training machine without them uses the runs in outputs/ ("local").
+# v2_btft (2026-12-04): our fine-tuned Beat This! with its meter model, the multi-task one (11.98 MUSTER on ASAP's
+# real recordings against 12.26 for the plain one, level on Gangqinpu's: docs/experiments.md, "Seventeenth round
+# and the fine-tuned Beat This!"); worse than the release (10.12) beyond chance, offered to compare by ear.
+EXTRA_SYSTEMS = {
+    "v2_btft": {
+        "what": "v2 on our fine-tuned Beat This!'s beats (meter_v6_ftm, bt_ftm_full)",
+        "labeller": "v2_labeller",
+        "meter": "runs/meter_v6_ftm", "beat_this_ft": "runs/bt_ftm_full",
+        "local": {"meter": "outputs/runs/meter_v6_ftm/best.pt", "beat_this_ft": "outputs/beat_this/bt_ftm_full/final.ckpt"},
+    },
+}
+
+
+def extra_runs() -> list[str]:
+    """The published runs (runs/<run>) the extra systems need: what download_models.py fetches beside the slots."""
+    return sorted({v for sysd in EXTRA_SYSTEMS.values() for k, v in sysd.items()
+                   if k in ("labeller", "meter", "beat_this_ft") and v.startswith("runs/")})
+
+
+def extra_paths(name: str) -> dict:
+    """{"labeller", "meter", "beat_this_ft": path} of an extra system: models/<slot or runs/<run>>/model.pt when
+    it is there, else the training run's checkpoint (a slot's RELEASE run, the system's "local")."""
+    sysd = EXTRA_SYSTEMS[name]
+    out = {}
+    for k in ("labeller", "meter", "beat_this_ft"):
+        v = sysd[k]
+        if v in RELEASE:
+            out[k] = default_path(v)
+            continue
+        rel = MODELS / v / "model.pt"
+        out[k] = str(rel if (ROOT / rel).exists() else Path(sysd["local"][k]))
+    return out
+
+
 # The settings the release is meant to run with (the demo's and audio_to_score.py's defaults): keep a
 # note unless the labeller is at least this sure it is not in the score, trim written lengths
 # that run just past the next onset (src/pipeline.py tidy_lengths), write glissandos as glissandos.
