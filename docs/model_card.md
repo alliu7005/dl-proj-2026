@@ -49,6 +49,11 @@ python scripts/audio_to_score.py recording.wav --v2
 - **A meter model and its tracker go together:** a meter model for PM2S's beats is made the default
   only with the PM2S weights it was trained on in `pm2s/`, and one for our fine-tuned Beat This!'s
   only with that model in `beat_this_ft/` (`scripts/publish_model.py`).
+- **The demo's extra system** `v2_btft` (`src/release.py EXTRA_SYSTEMS`) uses two archived runs, not
+  the default: `runs/meter_v6_ftm/` (a meter model for our fine-tuned Beat This!'s beats) and
+  `runs/bt_ftm_full/` (that tracker). `scripts/download_models.py` fetches these two with the default
+  models, and no other part of the archive. They are worse than the default on the benchmark and are
+  there to compare by ear.
 - **Each folder has the model's vocabulary** (`vocab.json`), the one it was trained with. A
   vocabulary from another data build gives other token ids, and the code refuses it.
 - **`manifest.json`** lists every file with its sha256.

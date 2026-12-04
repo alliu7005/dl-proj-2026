@@ -116,6 +116,7 @@
       <span>System</span>
       <div class="seg" id="systems">
         <label id="sys-v2" title="The bars of the whole piece first (a meter model over the beats of the notes, tracked by PM2S), then every note placed in them by the note labeller"><input type="radio" name="system" value="v2"><span>Grid + note labeller (v2)</span></label>
+        <label id="sys-v2_btft" title="v2 with the beats of our Beat This! fine-tuned on piano (and a meter model trained on them) instead of PM2S's: worse than v2 on our benchmark, here to compare by ear"><input type="radio" name="system" value="v2_btft"><span>v2, fine-tuned Beat This!</span></label>
         <label id="sys-seq2seq" title="The Scoreformer writes the score window by window, token by token"><input type="radio" name="system" value="seq2seq"><span>Window by window (seq2seq)</span></label>
       </div>
     </div>
@@ -184,7 +185,7 @@
     </div>
   </section>
 
-  <footer>Transkun V2 → performance MIDI → (v2) PM2S: the beats of the notes → meter model: the bars of the piece → note labeller: every note in them · (seq2seq) Scoreformer, window by window → MusicXML. Everything runs on the machine serving this page.</footer>
+  <footer>Transkun V2 → performance MIDI → (v2) PM2S: the beats of the notes (v2, fine-tuned Beat This!: its beats of the recording) → meter model: the bars of the piece → note labeller: every note in them · (seq2seq) Scoreformer, window by window → MusicXML. Everything runs on the machine serving this page.</footer>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.9.0/build/opensheetmusicdisplay.min.js"></script>
@@ -197,17 +198,19 @@ const LABELS = { musicxml: 'MusicXML', score_midi: 'Score MIDI', transcription_m
 let poll = null, clock = null, osmd = null, systems = {}, follow = null;
 
 function system() { const c = document.querySelector('input[name=system]:checked'); return c ? c.value : 'seq2seq'; }
+const isV2 = k => k === 'v2' || k.startsWith('v2_');   // the release's v2, or an extra v2 system (v2_btft)
 function pill() {
   const i = systems[system()] || {};
-  $('#model').textContent = system() === 'v2'
-    ? `v2: meter model + note labeller · ${i.params_M}M params · ${i.device}`
+  const beats = { pm2s: 'PM2S beats', beat_this: 'Beat This! beats', beat_this_ft: 'fine-tuned Beat This! beats' }[i.meter_beats];
+  $('#model').textContent = isV2(system())
+    ? `v2: meter model + note labeller${beats ? ' · ' + beats : ''} · ${i.params_M}M params · ${i.device}`
     : `${i.arch} · ${i.params_M}M params${i.beats ? ' · beats' : ''} · ${i.device}`;
-  $('#modeopts').classList.toggle('hidden', system() === 'v2');
-  $('#delopts').classList.toggle('hidden', system() !== 'v2');
+  $('#modeopts').classList.toggle('hidden', isV2(system()));
+  $('#delopts').classList.toggle('hidden', !isV2(system()));
 }
 fetch('/api/info').then(r => r.json()).then(i => {
   systems = i.systems || { seq2seq: i };
-  ['v2', 'seq2seq'].forEach(k => $(`#sys-${k}`).classList.toggle('hidden', !systems[k]));
+  ['v2', 'v2_btft', 'seq2seq'].forEach(k => $(`#sys-${k}`).classList.toggle('hidden', !systems[k]));
   $('#sysopts').classList.toggle('hidden', Object.keys(systems).length < 2);
   const d = document.querySelector(`input[name=system][value="${i.default || 'seq2seq'}"]`);
   if (d) d.checked = true;
@@ -251,7 +254,7 @@ async function submit(file) {
   $('#pbar').style.width = '0'; $('#pbar').parentElement.classList.add('busy');
   $('#pmsg').textContent = 'uploading…'; $('#ppct').textContent = '';
   document.querySelectorAll('.step').forEach(s => s.className = 'step');
-  const isMidi = MIDI.includes(e), v2 = system() === 'v2';
+  const isMidi = MIDI.includes(e), v2 = isV2(system());
   const beatModel = v2 || !!(systems[system()] || {}).beats;  // audio is beat-tracked before scoring
   if (isMidi) document.querySelector('.step[data-s="transcribe"]').classList.add('skip');
   if ((isMidi && !v2) || !beatModel) document.querySelector('.step[data-s="beats"]').classList.add('skip');

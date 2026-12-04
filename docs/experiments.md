@@ -2111,6 +2111,14 @@ refused meter models trained on another tracker's beats. Now:
   reads another. A meter for its beats is promoted only once the slot holds its set's model. The demo
   and `audio_to_score.py` take `--beat-this-ft`.
 - Tests: `tests/test_bt_release.py`.
+- Neither set won (the results below). The demo offers the multi-task one, `nl_v6 + meter_v6_ftm` on
+  `bt_ftm_full`, as an extra system to compare by ear: `v2_btft` in `src/release.py EXTRA_SYSTEMS`
+  (`ftm` over `ft`: 11.98 vs 12.26 on ASAP real, level on Gangqinpu). Its runs are archived with
+  `publish_model.py --no-promote`. `download_models.py` fetches the extra systems' archived runs with
+  the release into `models/runs/<run>/`, and again when one is missing or its sha256 differs; a failed
+  fetch leaves only that system out. The demo loads each extra system whose models are there, with
+  v2's settings (`--no-extra-systems`: not), and `audio_to_score.py --system v2_btft` runs it. Tests:
+  `tests/test_demo_extras.py`.
 
 ### Articulation pilot: plan (2026-11-27)
 

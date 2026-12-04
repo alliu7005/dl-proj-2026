@@ -6,7 +6,8 @@ How the web demo and `scripts/audio_to_score.py` work, and why they leave notes 
 
 A small web app runs the whole system on one recording. Transkun V2 transcribes the audio, a
 score system writes the score, and the page shows the engraved score with playback and downloads.
-Two systems, chosen per upload on the page (each is loaded when its checkpoints exist). The
+Two systems, chosen per upload on the page (each is loaded when its checkpoints exist), and an
+extra one to compare by ear (`v2_btft`, below). The
 checkpoints: `models/` (the release, `python scripts/download_models.py`), else the training runs
 in `outputs/runs/` (`src/release.py default_path`; `--labeller`, `--meter`, `--ckpt` override).
 At start the demo brings `models/` to the Hugging Face repo's current default. It checks again
@@ -29,6 +30,17 @@ default in between jobs. When it is offline, it runs on what is there.
   28-100% of a piece, or one short passage). Below that the staff is a stray prediction, and its
   notes go on the likeliest of the staves kept: one note of 1,221 had given a demo piece two empty
   staves for all 73 bars.
+- **v2, fine-tuned Beat This! (`v2_btft`):** the release's labeller with the meter model trained on
+  the beats of our fine-tuned Beat This! (`meter_v6_ftm`), tracking with that model (`bt_ftm_full`),
+  on recordings and on MIDI uploads rendered to audio (`src/release.py EXTRA_SYSTEMS`). It lost to
+  the release on the whole-piece benchmark (2026-12-04: +1.85 MUSTER on ASAP real, +0.35 on Gangqinpu
+  recordings, +0.83 on Gangqinpu aligned) and is there to compare by ear. Its models come with the
+  release: `scripts/download_models.py` (and the demo's start and hourly check) fetches
+  `runs/meter_v6_ftm/` and `runs/bt_ftm_full/` into `models/runs/` once they are published
+  (`scripts/publish_model.py --no-promote`), and again when one is missing or does not match its
+  sha256. Without them it uses the training runs in `outputs/` (a PACE checkout). It is left out,
+  said in the log, when neither is there (`--no-extra-systems`: never loaded). It runs with v2's
+  settings and options. On the command line: `audio_to_score.py --system v2_btft`.
 - **Glissandos** (`src/glissando.py`, on by default, `--no-glissando` to turn off): a fast one-way
   run on the white keys (or the black keys) is written as its first and last note joined by a
   "gliss." line, both where the beat grid puts them (to the sixteenth). The labeller still gets
