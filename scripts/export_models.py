@@ -18,6 +18,12 @@ optimizer: copied as it is, with its run's config.json naming the run (what src/
 reads; written from the folder's name when a run copied in from elsewhere has only best.pt). The check refuses a release whose meter model was trained for another tracker's beats, or
 other PM2S weights, than the release holds (src/pipeline.py meter_beats).
 
+Our fine-tuned Beat This! (models/beat_this_ft/, --beat-this-ft, pace/v2_btft.sh): a run of
+scripts/train_beat_this.py (outputs/beat_this/<run>/: final.ckpt, its weights and hyper-parameters only,
+what beat_this.inference loads; status.json) copied as model.pt once Beat This! builds it, with a
+config.json naming the run (what src/pipeline.py bt_run_of reads). Only the model trained on every fold
+(bt_ft_full, bt_ftm_full) may go in: a fold model trained on pieces the others track.
+
 The vocabulary for each model is the one it was trained with: its run folder's vocab.json if it has
 one (train_model.py / train_labeller.py keep it since 2026-11-23), else the first --vocab candidate
 that fits the checkpoint (a seq2seq model: as many tokens as it has outputs; the labeller: as many
@@ -104,6 +110,41 @@ def slim_pm2s(run: Path, dst: Path) -> dict:
             "params": int(sum(v.numel() for v in sd.values() if hasattr(v, "numel")))}
 
 
+def bt_problem(run: Path) -> str | None:
+    """Why a Beat This! run cannot be the release's fine-tuned tracker (None: it can): not finished, or a
+    cross-fitting fold model."""
+    if not (run / "final.ckpt").exists():
+        return f"{run / 'final.ckpt'} not found (scripts/train_beat_this.py writes it when training ends)"
+    try:
+        st = json.loads((run / "status.json").read_text())
+    except (OSError, ValueError):
+        st = {}
+    if st and not st.get("done"):
+        return f"not finished training (status.json: {st.get('epochs_done')} of {st.get('max_epochs')} epochs)"
+    if st.get("fold") is not None:
+        return (f"a fold model (fold {st['fold']}): it tracks only the pieces its fold left out; "
+                "the release takes the model trained on every fold (bt_<set>_full)")
+    return None
+
+
+def slim_bt(run: Path, dst: Path) -> dict:
+    """A fine-tuned Beat This! run's final.ckpt (weights and hyper-parameters only) copied as it is,
+    once beat_this.inference builds the model from it."""
+    why = bt_problem(run)
+    if why:
+        raise ValueError(f"{run}: {why}")
+    from beat_this.inference import load_model
+    model = load_model(str(run / "final.ckpt"), device="cpu")   # Beat This!'s model, or a clear error
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(run / "final.ckpt", dst)
+    try:
+        st = json.loads((run / "status.json").read_text())
+    except (OSError, ValueError):
+        st = {}
+    return {"step": st.get("epochs_done"), "best_step": None,
+            "params": int(sum(p.numel() for p in model.parameters()))}
+
+
 def fits(vocab_path: Path, kind: str, cfg) -> bool:
     """Whether a vocab.json is the one a checkpoint was trained with (as far as its shape shows)."""
     from src.preprocessing.vocab import Vocab
@@ -131,7 +172,7 @@ def pick_vocab(run: Path, kind: str, candidates) -> Path:
 
 def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | None = None) -> dict:
     """One model: models/<name>/model.pt + the files beside it. Returns its manifest entry."""
-    ck = run / "best.pt"
+    ck = run / ("final.ckpt" if kind == "beat_this_ft" else "best.pt")
     ensemble = kind == "meter" and is_ensemble(run)
     if not ck.exists() and not ensemble:
         raise FileNotFoundError(f"{ck} not found")
@@ -140,6 +181,8 @@ def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | No
         shutil.rmtree(dst)
     if ensemble:
         info = pack_meter_ensemble(run, dst)
+    elif kind == "beat_this_ft":
+        info = slim_bt(run, dst / "model.pt")
     else:
         info = slim_pm2s(run, dst / "model.pt") if kind == "pm2s" else slim(ck, dst / "model.pt")
     extra = {}
@@ -150,6 +193,10 @@ def export(name: str, run: Path, out: Path, kind: str, vocabs, decode: Path | No
         cfg["arch"] = "pm2s_beat"
         cfg["args"] = {**(cfg.get("args") or {}), "name": run.name}
         (dst / "config.json").write_text(json.dumps(cfg, indent=1))
+    elif kind == "beat_this_ft":   # names the run (src/pipeline.py bt_run_of), with its training record
+        st = json.loads((run / "status.json").read_text()) if (run / "status.json").exists() else {}
+        (dst / "config.json").write_text(json.dumps({"arch": "beat_this", "args": {"name": run.name}, "status": st},
+                                                    indent=1))
     elif (run / "config.json").exists():
         extra["config.json"] = run / "config.json"
     if kind in ("seq2seq", "labeller"):
@@ -180,22 +227,31 @@ def check(out: Path, names) -> dict:
     """Load the release as the demo does (CPU): v2 = labeller + meter on the beats of its own tracker
     (PM2S with the release's weights; refused when they are not the ones the meter was trained for),
     seq2seq on its own."""
-    from src.pipeline import ScorePipeline, V2Pipeline
+    from src.pipeline import ScorePipeline, V2Pipeline, meter_beats
     seen = {}
     if {"v2_labeller", "v2_meter"} <= set(names):
         pm2s = out / "pm2s" / "model.pt"
+        bt = out / "beat_this_ft" / "model.pt"
+        want = meter_beats(out / "v2_meter" / "model.pt")
+        if want.get("bt_run") and not bt.exists():   # not from outputs/beat_this/: the release must hold it
+            raise ValueError(f"the meter model reads our fine-tuned Beat This! {want['bt_run']}'s beats and the "
+                             f"release holds none: give --beat-this-ft outputs/beat_this/{want['bt_run']}")
         pipe = V2Pipeline(out / "v2_labeller" / "model.pt", out / "v2_meter" / "model.pt", device="cpu",
                           delete_above=DELETE_ABOVE, tidy=TIDY, beat_source="auto",
-                          pm2s_weights=pm2s if pm2s.exists() else None)
+                          pm2s_weights=pm2s if pm2s.exists() else None, bt_ft_weights=bt if bt.exists() else None)
         if pipe.beat_warning:
             raise ValueError(f"the release does not hold the meter model's beats: {pipe.beat_warning} "
-                             "(give the PM2S run it was trained for with --pm2s)")
+                             "(give the tracker run it was trained for with --pm2s / --beat-this-ft)")
         seen["v2"] = pipe.info
         if not pipe.decode_cfg.tempo_weight:
             print("note: the meter's decoder has no tempo prior (tempo_weight 0)")
     if "pm2s" in names:
         from src.pm2s_beats import PM2SBeats
         seen["pm2s"] = PM2SBeats(out / "pm2s" / "model.pt").weights
+    if "beat_this_ft" in names:
+        from beat_this.inference import load_model
+        load_model(str(out / "beat_this_ft" / "model.pt"), device="cpu")
+        seen["beat_this_ft"] = str(out / "beat_this_ft" / "model.pt")
     if "seq2seq" in names:
         seen["seq2seq"] = ScorePipeline(out / "seq2seq" / "model.pt", device="cpu").info
     return seen
@@ -211,6 +267,9 @@ def main(argv=None):
     ap.add_argument("--pm2s", default=str(Path(RELEASE["pm2s"]["run"]).parent),
                     help="the PM2S run whose beats the meter model reads (default: the release's, pm2s_hos)")
     ap.add_argument("--no-pm2s", action="store_true", help="no PM2S (a meter model for Beat This!'s beats)")
+    ap.add_argument("--beat-this-ft", default="",
+                    help="our fine-tuned Beat This!'s run (outputs/beat_this/bt_ft_full), for a meter model trained on "
+                         "its beats ('' = none: the default release reads PM2S's)")
     ap.add_argument("--decode", default="",
                     help="the meter's tuned decoder ('' = the meter run's own: meter_v4_gq's has the tempo prior; "
                          "the round-4 release used outputs/runs/meter_v3_tp/decode.json with meter_v3)")
@@ -231,6 +290,8 @@ def main(argv=None):
             ("v2_meter", Path(args.meter), "meter", Path(args.decode) if args.decode else None)]
     if not args.no_pm2s:
         todo.append(("pm2s", Path(args.pm2s), "pm2s", None))
+    if args.beat_this_ft:
+        todo.append(("beat_this_ft", Path(args.beat_this_ft), "beat_this_ft", None))
     if not args.no_seq2seq:
         todo.append(("seq2seq", Path(args.seq2seq), "seq2seq", None))
     out.mkdir(parents=True, exist_ok=True)

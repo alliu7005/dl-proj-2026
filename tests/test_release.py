@@ -48,9 +48,10 @@ def test_default_path():
             assert rel.default_path("seq2seq") == str(Path("outputs/runs/sf_base_reg_cab/best.pt"))
         finally:
             rel.ROOT = old
-    assert set(rel.RELEASE) == {"v2_labeller", "v2_meter", "pm2s", "seq2seq"} and rel.DELETE_ABOVE == 0.95 and rel.TIDY
+    assert set(rel.RELEASE) == {"v2_labeller", "v2_meter", "pm2s", "beat_this_ft", "seq2seq"}
+    assert rel.DELETE_ABOVE == 0.95 and rel.TIDY
     from scripts.download_models import DEFAULT_FILES
-    assert "pm2s/*" in DEFAULT_FILES and "runs/*" not in DEFAULT_FILES
+    assert {"pm2s/*", "beat_this_ft/*"} <= set(DEFAULT_FILES) and "runs/*" not in DEFAULT_FILES
 
 
 def pm2s_run(d: Path, name: str = "pm2s_hos", phase: str = "done") -> Path:

@@ -33,6 +33,7 @@ python scripts/audio_to_score.py recording.wav --v2
 | `v2_labeller/` | **v2 note labeller.** A transformer encoder over a window of performed notes, with per-note heads: keep or delete, bar correction, position in the bar, written length, staff, grace / arpeggio / ornament flags. `beat_decode.json`: its tuned beat-by-beat decoding. | 25.6M | `nl_v6` (since 2026-12-03): the v6 data, a larger and rebalanced classical half (PERiScoPe up to 30 performances per work, ATEPP, GiantMIDI-Piano, Aria-MIDI) beside Gangqinpu's scores; until then `nl_gq_mc` |
 | `v2_meter/` | **v2 meter model.** A transformer over the piece's tracked beats predicting bar starts, beat lengths and time signatures. A Viterbi search then decodes one consistent grid for the whole piece. `decode.json` holds its tuned decoder, including a prior on the written tempo; `config.json` says which tracker's beats it was trained for (the demo gives it those). | 4.8M | `meter_v4_gq_pmhs` (since 2026-12-03): trained for the beats of our PM2S (`pm2s/`), with Gangqinpu's pop, folk and jazz performances as half of every batch; until then `meter_v4_gq`, for Beat This!'s |
 | `pm2s/` | **PM2S's beat tracker** (Liu et al., ISMIR 2022: beats and downbeats from the notes themselves, no audio), retrained by us without any of our test pieces (its released weights trained on all of ASAP), with stable optimisation. The beats `v2_meter` reads. | 27.5M | `pm2s_hos` (since 2026-12-03) |
+| `beat_this_ft/` | **Our fine-tuned Beat This!** (Foscarin et al., ISMIR 2024), retrained without ASAP and fine-tuned on piano recordings and renders, classical and pop. Present only when the default `v2_meter` was trained on its beats. | - | none yet (`bt_ft_full` / `bt_ftm_full` when one is published) |
 | `seq2seq/` | **The seq2seq score model (Scoreformer).** An encoder-decoder that writes score tokens window by window, with beats as an input. | 44.9M | `sf_c128_gq30`: 30% of its training windows from Gangqinpu (until 2026-12-01: `sf_base_reg_cab_c128`, classical only) |
 
 - **The folders change as training goes on.** `manifest.json` says which run each folder holds
@@ -46,7 +47,8 @@ python scripts/audio_to_score.py recording.wav --v2
   `config.json`. It runs with: notes left out only when the labeller's p(delete) > 0.95, written
   lengths tidied, the labeller's beat decoding (`manifest.json` `settings`).
 - **A meter model and its tracker go together:** a meter model for PM2S's beats is made the default
-  only with the PM2S weights it was trained on in `pm2s/` (`scripts/publish_model.py`).
+  only with the PM2S weights it was trained on in `pm2s/`, and one for our fine-tuned Beat This!'s
+  only with that model in `beat_this_ft/` (`scripts/publish_model.py`).
 - **Each folder has the model's vocabulary** (`vocab.json`), the one it was trained with. A
   vocabulary from another data build gives other token ids, and the code refuses it.
 - **`manifest.json`** lists every file with its sha256.

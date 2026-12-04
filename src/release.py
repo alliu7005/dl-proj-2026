@@ -10,6 +10,9 @@ else the training run it came from (outputs/runs/, what a training machine has).
       pm2s/         model.pt  config.json                 (PM2S's beat tracker as we retrained it: the beats a
                                                          meter model trained for PM2S reads, src/pipeline.py
                                                          meter_beats; since 2026-12-03)
+      beat_this_ft/ model.pt  config.json                 (our fine-tuned Beat This!, pace/v2_btft.sh: the beats a
+                                                         meter model trained on its beats reads; filled only
+                                                         when such a meter is published, since 2026-12-04)
       seq2seq/      model.pt  config.json  vocab.json  feature_stats.json
 
 scripts/export_models.py makes it from the training runs; scripts/download_models.py fetches it.
@@ -40,6 +43,10 @@ RELEASE = {
                  "what": "v2 meter model (meter_v4_gq_pmhs: trained with Gangqinpu for PM2S's beats, its tempo-prior decoder)"},
     "pm2s": {"file": "pm2s/model.pt", "run": "outputs/runs/pm2s_hos/best.pt",
              "what": "PM2S beat tracker (pm2s_hos: retrained without our test pieces)"},
+    # our Beat This! retrained without ASAP and fine-tuned on piano (pace/v2_btft.sh): its model trained on every
+    # fold; the release holds it only once a meter model for its beats is published (scripts/publish_model.py)
+    "beat_this_ft": {"file": "beat_this_ft/model.pt", "run": "outputs/beat_this/bt_ft_full/final.ckpt",
+                     "what": "fine-tuned Beat This! beat tracker (bt_ft_full: retrained without ASAP, fine-tuned on piano)"},
     "seq2seq": {"file": "seq2seq/model.pt", "run": "outputs/runs/sf_base_reg_cab/best.pt",
                 "what": "seq2seq score model (sf_base_reg_cab_c128)"},
 }

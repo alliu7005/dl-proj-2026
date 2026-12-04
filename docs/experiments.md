@@ -2053,6 +2053,25 @@ against `nl_v6` on `meter_pmhs_ens4`; `meter_v6_pmhs_ens3` against `meter_v6_pmh
 meter_pmhs_ens4` against the best seq2seq (Gangqinpu). A change ships if it is better beyond chance on a condition and worse
 on none, and beats the seed spread. Picked on these test sets, as the release was.
 
+### Shipping the fine-tuned Beat This! (2026-12-04)
+
+`pace/v2_btft.sh`'s whole pieces pair `nl_v6 + meter_v6_ft` (`_ftm`) against the Beat This! systems
+and, since 2026-12-04, against the release on PM2S (`scripts/compare_systems.py`). Until then the demo
+could not run a winner: it tracked with the released Beat This! or PM2S, and `publish_model.py`
+refused meter models trained on another tracker's beats. Now:
+- `src/pipeline.py meter_beats` reads a meter trained on `beat_this_<set>` / `beat_this_render_<set>`
+  as `{"source": "beat_this_ft", "bt_run": "bt_<set>_full"}`. That is the set's model trained on every
+  fold, the one that tracked the test recordings. `V2Pipeline(beat_source="auto")` tracks with it
+  (`bt_ft_weights`: the release's `models/beat_this_ft/model.pt`, else
+  `outputs/beat_this/<run>/final.ckpt`), on recordings and on rendered MIDI uploads, as the meter was
+  trained. Another set's checkpoint is warned about, and none at all is refused.
+- The release has a `beat_this_ft` slot (`src/release.py`; `export_models.py --beat-this-ft`), filled
+  by `publish_model.py --run outputs/beat_this/bt_ft_full`. It takes only a finished model trained on
+  every fold, and fills an empty slot or replaces one with `--force`, never while the default meter
+  reads another. A meter for its beats is promoted only once the slot holds its set's model. The demo
+  and `audio_to_score.py` take `--beat-this-ft`.
+- Tests: `tests/test_bt_release.py`.
+
 ### Articulation pilot: plan (2026-11-27)
 
 The rare written lengths in the Lemon demo are mostly played lengths written as they were played. A

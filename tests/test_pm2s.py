@@ -108,7 +108,7 @@ def test_pipeline_beat_source():
     """V2Pipeline.run(beat_source=...): pm2s takes the beats from the notes (no Beat This!),
     an unknown source is refused before anything runs."""
     from src.pipeline import BEAT_SOURCES, V2Pipeline
-    assert BEAT_SOURCES == ("beat_this", "pm2s")
+    assert BEAT_SOURCES == ("beat_this", "pm2s", "beat_this_ft")
     pipe = V2Pipeline.__new__(V2Pipeline)
     try:
         pipe.run("x.mid", tempfile.gettempdir(), beat_source="madmom")
