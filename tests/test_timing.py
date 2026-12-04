@@ -118,7 +118,8 @@ def test_pipeline_and_switches():
                        readable=True) == "v2_nl_m_d95_tidy_tc_tb_rd"
     for f in ("demo/app.py", "scripts/audio_to_score.py"):
         x = (ROOT / f).read_text(encoding="utf-8")
-        assert "--no-timing-check" in x and "--no-timing-beats" in x, f
+        assert '"--timing-check", action=argparse.BooleanOptionalAction' in x, f
+        assert '"--timing-beats", action=argparse.BooleanOptionalAction' in x, f
     jobs = (ROOT / "pace" / "v2_jobs.sh").read_text()
     assert 'tc) out="$out --timing-check" ;;' in jobs and 'tb) out="$out --timing-beats" ;;' in jobs
     if not V.exists():
@@ -181,6 +182,58 @@ def test_batch():
         assert "--manifest outputs/system_eval_gangqinpu/manifest.json" in s
         f = by["tcfinal"][1]
         assert f"afterany:{by['tcsys'][0]}" in f and f.count("beyer_dai.py score") == 2 and "compare_systems.py" in f
+
+
+def test_timing_check_flag():
+    """--[no-]timing-check and --[no-]timing-beats (demo/app.py, scripts/audio_to_score.py) set those rules
+    whatever the release manifest says; with neither, the manifest's verdict; the other rules unchanged."""
+    import argparse
+    sys.path.insert(0, str(ROOT / "demo"))
+    import app as demo
+    from scripts import audio_to_score as cli
+    import src.release as rel
+
+    class Stop(Exception):
+        pass
+    seen = []
+
+    def fake_load(paths, vocab, device, tidy, log=print, *a, **kw):
+        seen.append(kw)
+        raise Stop
+
+    class FakeV2:
+        def __init__(self, *a, **kw):
+            seen.append(kw)
+            raise Stop
+    old = (demo.load_pipes, cli.V2Pipeline, rel.rule_settings, cli.rule_settings, sys.argv)
+    try:
+        demo.load_pipes, cli.V2Pipeline = fake_load, FakeV2
+        for manifest in (False, True):
+            verdict = {"timing_check": manifest, "timing_beats": manifest, "fix_jumps": True, "beat_decode": True}
+            rel.rule_settings = cli.rule_settings = lambda models=None, v=verdict: dict(v)
+            for flags, want, want_b in (([], manifest, manifest), (["--timing-check"], True, manifest),
+                                        (["--no-timing-check"], False, manifest), (["--timing-beats"], manifest, True),
+                                        (["--timing-check", "--timing-beats"], True, True),
+                                        (["--no-timing-check", "--no-timing-beats"], False, False)):
+                seen.clear()
+                try:
+                    demo.main(["--no-update", "--labeller", "l.pt", "--meter", "m.pt", *flags])
+                except Stop:
+                    pass
+                sys.argv = ["audio_to_score.py", "x.mid", "--v2", *flags]
+                try:
+                    cli.main()
+                except Stop:
+                    pass
+                assert len(seen) == 2, (flags, seen)
+                for kw in seen:
+                    assert kw["timing_check"] is want and kw["timing_beats"] is want_b, (manifest, flags, kw)
+                    assert kw["fix_jumps"] is True and kw["beat_decode"] is True
+        p = argparse.ArgumentParser()
+        p.add_argument("--timing-check", action=argparse.BooleanOptionalAction, default=None)
+        assert p.parse_args([]).timing_check is None
+    finally:
+        demo.load_pipes, cli.V2Pipeline, rel.rule_settings, cli.rule_settings, sys.argv = old
 
 
 def main():

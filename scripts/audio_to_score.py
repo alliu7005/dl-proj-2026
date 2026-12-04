@@ -55,9 +55,16 @@ def main():
     ap.add_argument("--no-tidy", action="store_true",
                     help="v2: keep written lengths that run just past the next onset (default: trim them)")
     ap.add_argument("--no-glissando", action="store_true", help="v2: write each note of a glissando, not its first and last joined by a gliss. line")
-    ap.add_argument("--no-timing-check", action="store_true", help="v2: keep the labeller's triplets even where the timing says straight eighths (src/timing.py)")
+    ap.add_argument("--timing-check", action=argparse.BooleanOptionalAction, default=None,
+                    help="v2: a note the labeller wrote on a triplet position but played on a straight eighth or sixteenth "
+                         "is written there (src/timing.py); --no-timing-check keeps the labeller's triplets. Default: the "
+                         "release manifest's verdict (off since 2026-12-03: no better on the benchmark's average); "
+                         "worth turning on for pop songs, where the labeller writes triplets the playing does not have")
     ap.add_argument("--no-beat-decode", action="store_true", help="v2: take each note's likeliest split of the quarter, not one decoded a beat at a time with the timing (src/beat_decode.py)")
-    ap.add_argument("--no-timing-beats", action="store_true", help="v2: keep the labeller's triplets in beats whose timing fits straight sixteenths better (src/timing.py check_beats)")
+    ap.add_argument("--timing-beats", action=argparse.BooleanOptionalAction, default=None,
+                    help="v2: a whole beat written in triplets whose timing fits straight sixteenths better is written "
+                         "straight (src/timing.py check_beats); --no-timing-beats keeps the labeller's triplets. Default: "
+                         "the release manifest's verdict (off since 2026-12-03); with --timing-check, for pop songs")
     ap.add_argument("--no-readable", action="store_true", help="v2: keep rests of a 16th or less, overlaps of a 16th or less, and stems as written (src/readable.py)")
     ap.add_argument("--no-fix-jumps", action="store_true", help="v2: keep the meter model's stretched bars (a jump of beats in one beat's time) as decoded")
     ap.add_argument("--no-two-voices", action="store_true", help="v2: each note into the first voice free when it starts, however many voices that takes (not two to a staff, ordered by pitch)")
@@ -76,10 +83,10 @@ def main():
         rules = rule_settings()   # the benchmark's verdict on the correction rules (src/release.py)
         pipe = V2Pipeline(args.labeller, args.meter, args.vocab, args.device, tidy=TIDY and not args.no_tidy,
                           glissando=GLISSANDO and not args.no_glissando,
-                          timing_check=rules["timing_check"] and not args.no_timing_check,
+                          timing_check=rules["timing_check"] if args.timing_check is None else args.timing_check,
                           readable=READABLE and not args.no_readable, fix_jumps=rules["fix_jumps"] and not args.no_fix_jumps,
                           two_voices=TWO_VOICES and not args.no_two_voices,
-                          timing_beats=rules["timing_beats"] and not args.no_timing_beats,
+                          timing_beats=rules["timing_beats"] if args.timing_beats is None else args.timing_beats,
                           beat_decode=rules["beat_decode"] and not args.no_beat_decode,
                           tempo_marks=TEMPO_MARKS and not args.no_tempo_marks,
                           grid_tempo=GRID_TEMPO and not args.constant_tempo,
