@@ -238,6 +238,11 @@ nl_flags() {
     nl_gq_s_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --successor --seed 1" ;;
     nl_gq_tpgs_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --successor --rope time_pitch_grid" ;;
     nl_gq_tpgs_p20k_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --successor --rope time_pitch_grid --seed 1" ;;
+    # pace/final_labeller.sh: the two pilots that won (outputs/successor/report.md) at nl_gq's full length
+    nl_gq_s) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor" ;;
+    nl_gq_s_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --seed 1" ;;
+    nl_gq_tpgs) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid" ;;
+    nl_gq_tpgs_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --seed 1" ;;
     nl_gq_art_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --articulation 0.5" ;;
     # nl_gq's recipe, the training notes whose written split the performance contradicts left out of
     # the loss (src/notelabels.py contradicted; scripts/audit_labels.py)
