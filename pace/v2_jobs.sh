@@ -92,7 +92,7 @@ NEW_NLS=${NEW_NLS-"nl_base_gn nl_base_gn_s1"}
 GRIDS_OLD=${GRIDS_OLD-"meter_v2_nonote"}
 GRIDS_REEVAL=${GRIDS_REEVAL-"meter_v2_nonote meter_v2 meter_v2_s1 meter_v2_asap meter_base"}
 MAX_HOURS=${MAX_HOURS:-7.5}
-PM2S_RUNS=${PM2S_RUNS-"meter_v4_gq_pm meter_v4_gq_pmho meter_v4_gq_pmhs meter_v4_gq_pmhs_ptr meter_v4_gq_pmhs_ptr_s1 meter_v4_gq_pmhs_ptr_s2 meter_v4_gq_pmhs_ptr_ens3 meter_v4_gq_pmhs_ens4 meter_v6_pmhs"}   # meter runs trained for PM2S's beats (the trackers task tests them with PM2S)
+PM2S_RUNS=${PM2S_RUNS-"meter_v4_gq_pm meter_v4_gq_pmho meter_v4_gq_pmhs meter_v4_gq_pmhs_ptr meter_v4_gq_pmhs_ptr_s1 meter_v4_gq_pmhs_ptr_s2 meter_v4_gq_pmhs_ptr_ens3 meter_v4_gq_pmhs_ens4 meter_v6_pmhs meter_pmhs_s1 meter_pmhs_it meter_pmhs_it_s1 meter_pmhs_nx meter_pmhs_nx_s1"}   # meter runs trained for PM2S's beats (the trackers task tests them with PM2S)
 SEQ_MODES=${SEQ_MODES:-"oracle,none,guarded,meter"}
 SEQ_CONDITIONS=${SEQ_CONDITIONS:-"clean,synthetic,real,periscope"}
 EVAL_CONDITIONS=${EVAL_CONDITIONS:-"clean,synthetic,real,periscope,gangqinpu,gangqinpu_real"}   # labellers on meter grids
@@ -131,6 +131,13 @@ meter_flags() {
     meter_v4_gq_pmho) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_ho.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
     # and for PM2S retrained with stable optimisation (pace/v2_pm2s2.sh: PM2S_WEIGHTS / PM2S_TAG=hos)
     meter_v4_gq_pmhs) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
+    # pace/attention2.sh: meter_v4_gq_pmhs's recipe, another seed; with half the rotary pairs over seconds (it); with
+    # each beat attending to its own notes in the first two layers (nx)
+    meter_pmhs_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 1" ;;
+    meter_pmhs_it) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --rope index_time" ;;
+    meter_pmhs_it_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --rope index_time --seed 1" ;;
+    meter_pmhs_nx) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --note-xattn 2" ;;
+    meter_pmhs_nx_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --note-xattn 2 --seed 1" ;;
     # pilot (pace/v2_pilot.sh): meter_v4_gq's recipe for 12k steps, without and with synthetic
     # performances of written scores (scripts/build_synthetic_meter.py) as a quarter of every batch
     meter_v4_gq_p12k) echo "--gangqinpu --gangqinpu-share 0.5 --steps 12000 --eval-every 2000 --patience 0 --tracked beat_this --tracked-share 0.5 --beat-noise-gangqinpu configs/beat_noise_bt_gangqinpu.json" ;;
@@ -207,7 +214,7 @@ meter_eval_flags() {  # how a finished meter run is tuned before its evaluation
     # its decoder tuned for the tracker it was trained for (tested with it by the trackers task)
     meter_v4_gq_pm|meter_v4_gq_pm_s1|meter_v4_gq_pm_g30) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s.json" ;;
     meter_v4_gq_pmho) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_ho.json" ;;
-    meter_v4_gq_pmhs|meter_v4_gq_pmhs_ptr|meter_v4_gq_pmhs_ptr_s1|meter_v4_gq_pmhs_ptr_s2|meter_v6_pmhs) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
+    meter_v4_gq_pmhs|meter_v4_gq_pmhs_ptr|meter_v4_gq_pmhs_ptr_s1|meter_v4_gq_pmhs_ptr_s2|meter_v6_pmhs|meter_pmhs_*) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
     *) echo "--tune" ;;
   esac
 }
@@ -243,6 +250,9 @@ nl_flags() {
     nl_gq_s_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --seed 1" ;;
     nl_gq_tpgs) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid" ;;
     nl_gq_tpgs_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --seed 1" ;;
+    # pace/attention2.sh: nl_gq_tpgs with beat-level attention (two layers over the grid's beats, halfway up)
+    nl_gq_tpgs_bl) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --beat-level 2" ;;
+    nl_gq_tpgs_bl_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --beat-level 2 --seed 1" ;;
     nl_gq_art_p20k) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --max-steps 20000 --articulation 0.5" ;;
     # nl_gq's recipe, the training notes whose written split the performance contradicts left out of
     # the loss (src/notelabels.py contradicted; scripts/audit_labels.py)

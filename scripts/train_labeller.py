@@ -149,6 +149,8 @@ def main(argv=None):
     ap.add_argument("--successor", action="store_true",
                     help="successor attention (src/labeller.py): each note also points at the note its written length "
                          "reaches; scripts/tune_successor.py tunes how much decoding trusts it")
+    ap.add_argument("--beat-level", type=int, default=0,
+                    help="n attention layers over the grid's beats halfway up (src/attention_blocks.py BeatHierarchy)")
     ap.add_argument("--rope", default="time", choices=["time", "time_pitch", "time_pitch_grid"],
                     help="what attention measures distance in (src/labeller.py): seconds; and semitones (after DuET, "
                          "arXiv 2610.21467); and the note's place in the metrical grid")
@@ -264,6 +266,8 @@ def main(argv=None):
         cfg["successor"] = True
     if args.rope != "time":   # only then: earlier runs' configs stay as they are
         cfg["rope"] = args.rope
+    if args.beat_level:
+        cfg["beat_level"] = args.beat_level
     stats = data / "feature_stats.json"
     if stats.exists():
         st = json.loads(stats.read_text())

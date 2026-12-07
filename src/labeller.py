@@ -58,6 +58,8 @@ class LabellerConfig:
     context_after: int = 0
     rope: str = "time"         # what the rotary attention measures distance in: time, time_pitch, time_pitch_grid (below)
     successor: bool = False    # successor attention: each note points at the note its written length reaches
+    beat_level: int = 0        # > 0: halfway up, the notes of each grid beat pooled, n attention layers over the beats,
+                               # added back to the notes (src/attention_blocks.py BeatHierarchy)
     n_pos: int = N_POS
     n_staff: int = N_STAFF
     n_flags: int = N_FLAGS
@@ -133,6 +135,9 @@ class NoteLabeller(nn.Module):
                 nn.init.zeros_(p)
         with torch.no_grad():
             self.embed.pitch.weight[0].zero_()
+        if c.beat_level:   # after the init above, so its output projection keeps its zero start
+            from .attention_blocks import BeatHierarchy
+            self.beats = BeatHierarchy(enc, c.beat_level)
 
     def forward(self, notes, note_mask) -> dict[str, torch.Tensor]:
         """{head: logits [B, N, size]} (keep: [B, N] logit, flags: [B, N, n_flags] logits)."""
@@ -145,7 +150,13 @@ class NoteLabeller(nn.Module):
             gc, gs = grid_rotation(notes)
             cos, sin = torch.cat([cos, gc], -1), torch.cat([sin, gs], -1)
         mask = note_mask[:, None, None, :]
-        for layer in self.enc:
+        groups = None
+        if self.cfg.beat_level:
+            from .attention_blocks import beat_groups
+            groups = beat_groups(notes[..., -N_GRID_FEATURES:], note_mask)
+        for i, layer in enumerate(self.enc):
+            if groups is not None and i == len(self.enc) // 2:
+                h = self.beats(h, onset, groups)
             h = layer(h, cos, sin, mask)
         h = self.norm(h)
         out = self.head(h)

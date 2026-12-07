@@ -937,6 +937,11 @@ class MeterConfig:
     tempo_head: bool = False     # a piece-level head: this piece's written tempo (log quarters per minute)
     n_pos: int = 0               # a position-in-bar head (N_BAR_POS classes), scored by the decoder; 0 = none
     n_rep: int = 0               # the repetition features (rep_features, N_REP_FEATURES) read too; 0 = none
+    rope: str = "index"          # rotary positions over: index (beat index), index_time (half of each head's pairs over
+                                 # the beat's time in seconds, read off its length feature, so distances stay musical
+                                 # where the tracker switches tempo)
+    note_xattn: int = 0          # the first n layers: each beat attends to its own notes (src/attention_blocks.py)
+    notes_per_beat: int = 16     # at most this many of a beat's notes (note_xattn)
 
     def to_dict(self):
         return asdict(self)
@@ -983,7 +988,20 @@ def build_meter_model(cfg: dict):
             if c.tempo_head:  # mean of the beats' states -> (log-qpm offset from the prior's centre, log std)
                 self.tempo = nn.Sequential(nn.Linear(c.d_model, c.d_model), nn.GELU(), nn.Linear(c.d_model, 2))
             dh = c.d_model // c.n_heads
-            self.register_buffer("freq", 1.0 / (10000 ** (torch.arange(0, dh, 2).float() / dh)), persistent=False)
+            if c.rope not in ("index", "index_time"):
+                raise ValueError(f"rope {c.rope!r}")
+            freq = 1.0 / (10000 ** (torch.arange(0, dh, 2).float() / dh))
+            if c.rope == "index_time":   # half the pairs over the beat index (the faster ones), half over seconds
+                n_t = (dh // 2) // 2
+                freq = freq[:dh // 2 - n_t]
+                periods = torch.logspace(math.log10(0.25), math.log10(120.0), n_t)
+                self.register_buffer("time_freq", 2 * math.pi / periods, persistent=False)
+            self.register_buffer("freq", freq, persistent=False)
+            if c.note_xattn:
+                from .attention_blocks import BeatNoteAttention, BeatNotes
+                self.beat_notes = BeatNotes(N_NOTE_FEATURES, c.d_model, c.notes_per_beat, c.dropout)
+                self.note_attn = nn.ModuleList(BeatNoteAttention(c.d_model, c.n_heads, c.dropout)
+                                               for _ in range(c.note_xattn))
 
         def pool_notes(self, notes, b, k):
             """Per-note embeddings pooled into their beats: [B, K, 2 d_note] (mean, max; 0 for a
@@ -1003,6 +1021,16 @@ def build_meter_model(cfg: dict):
         def forward(self, x, mask, notes=None):
             pos = torch.arange(x.shape[1], device=x.device)[None].expand(x.shape[0], -1)
             cos, sin = rope_angles(pos, self.freq)
+            if c.rope == "index_time":   # each beat's start in seconds: the sum of the lengths before it
+                ln = 0.5 * torch.exp2(x[..., 0].float()) * mask.float()
+                t = torch.cumsum(ln, 1) - ln
+                tc, ts = rope_angles(t, self.time_freq)
+                cos, sin = torch.cat([cos, tc], -1), torch.cat([sin, ts], -1)
+            per_beat = None
+            if c.note_xattn:
+                if notes is None:
+                    raise ValueError("this meter model attends to notes: pass the note inputs")
+                per_beat = self.beat_notes(notes, x.shape[1])
             x = (torch.cat([x[..., :c.n_features], x[..., N_ALL_FEATURES:N_ALL_FEATURES + c.n_rep]], -1)
                  if c.n_rep else x[..., :c.n_features])
             if c.n_note_features:
@@ -1011,7 +1039,9 @@ def build_meter_model(cfg: dict):
                 x = torch.cat([x, self.pool_notes(notes, x.shape[0], x.shape[1])], -1)
             h = self.inp(x)
             m = mask[:, None, None, :]
-            for layer in self.layers:
+            for i, layer in enumerate(self.layers):
+                if per_beat is not None and i < c.note_xattn:
+                    h = self.note_attn[i](h, *per_beat)
                 h = layer(h, cos, sin, m)
             h = self.norm(h)
             o = self.head(h)

@@ -285,6 +285,11 @@ def main(argv=None):
     ap.add_argument("--note-encoder", action=argparse.BooleanOptionalAction, default=False,
                     help="pool a learned embedding of every note into its beat (--no-note-encoder: beat features only)")
     ap.add_argument("--d-note", type=int, default=64)
+    ap.add_argument("--rope", choices=("index", "index_time"), default="index",
+                    help="rotary positions over the beat index, or half of them over the beat's time in seconds")
+    ap.add_argument("--note-xattn", type=int, default=0,
+                    help="the first n layers: each beat attends to its own notes (src/attention_blocks.py)")
+    ap.add_argument("--notes-per-beat", type=int, default=16, help="at most this many of a beat's notes (--note-xattn)")
     ap.add_argument("--beat-features", choices=("all", "first"), default="all",
                     help="first = the first meter model's 27 (no pitch-class profile)")
     ap.add_argument("--lr", type=float, default=5e-4)
@@ -447,7 +452,8 @@ def main(argv=None):
                       d_model=args.d_model, layers=args.layers, dropout=args.dropout,
                       n_heads=max(4, args.d_model // 32), ff=4 * args.d_model,
                       n_note_features=N_NOTE_FEATURES if args.note_encoder else 0, d_note=args.d_note,
-                      n_rep=N_REP_FEATURES if args.rep_features else 0).to_dict()
+                      n_rep=N_REP_FEATURES if args.rep_features else 0, rope=args.rope,
+                      note_xattn=args.note_xattn, notes_per_beat=args.notes_per_beat).to_dict()
     if args.freeze_trunk and not (args.init and args.tempo_head):
         raise SystemExit("--freeze-trunk trains only the tempo head: give --init <checkpoint> and --tempo-head")
     if args.select != "meter" and not args.tempo_head:
