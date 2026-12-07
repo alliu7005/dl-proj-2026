@@ -92,7 +92,7 @@ NEW_NLS=${NEW_NLS-"nl_base_gn nl_base_gn_s1"}
 GRIDS_OLD=${GRIDS_OLD-"meter_v2_nonote"}
 GRIDS_REEVAL=${GRIDS_REEVAL-"meter_v2_nonote meter_v2 meter_v2_s1 meter_v2_asap meter_base"}
 MAX_HOURS=${MAX_HOURS:-7.5}
-PM2S_RUNS=${PM2S_RUNS-"meter_v4_gq_pm meter_v4_gq_pmho meter_v4_gq_pmhs meter_v4_gq_pmhs_ptr meter_v4_gq_pmhs_ptr_s1 meter_v4_gq_pmhs_ptr_s2 meter_v4_gq_pmhs_ptr_ens3 meter_v4_gq_pmhs_ens4 meter_v6_pmhs meter_pmhs_s1 meter_pmhs_it meter_pmhs_it_s1 meter_pmhs_nx meter_pmhs_nx_s1"}   # meter runs trained for PM2S's beats (the trackers task tests them with PM2S)
+PM2S_RUNS=${PM2S_RUNS-"meter_v4_gq_pm meter_v4_gq_pmho meter_v4_gq_pmhs meter_v4_gq_pmhs_ptr meter_v4_gq_pmhs_ptr_s1 meter_v4_gq_pmhs_ptr_s2 meter_v4_gq_pmhs_ptr_ens3 meter_v4_gq_pmhs_ens4 meter_v6_pmhs meter_pmhs_s1 meter_pmhs_it meter_pmhs_it_s1 meter_pmhs_nx meter_pmhs_nx_s1 meter_pmhs_s2 meter_pmhs_s3 meter_nbhs meter_nbhs_s1"}   # meter runs trained for PM2S's beats (the trackers task tests them with PM2S)
 SEQ_MODES=${SEQ_MODES:-"oracle,none,guarded,meter"}
 SEQ_CONDITIONS=${SEQ_CONDITIONS:-"clean,synthetic,real,periscope"}
 EVAL_CONDITIONS=${EVAL_CONDITIONS:-"clean,synthetic,real,periscope,gangqinpu,gangqinpu_real"}   # labellers on meter grids
@@ -134,6 +134,11 @@ meter_flags() {
     # pace/attention2.sh: meter_v4_gq_pmhs's recipe, another seed; with half the rotary pairs over seconds (it); with
     # each beat attending to its own notes in the first two layers (nx)
     meter_pmhs_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 1" ;;
+    meter_pmhs_s2) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 2" ;;
+    meter_pmhs_s3) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 3" ;;
+    # the same recipe for NoteBeats' beats (pace/roadmap1.sh; run with PM2S_WEIGHTS=outputs/runs/nb_base/best.pt PM2S_TAG=nbbase)
+    meter_nbhs) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_nbbase.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
+    meter_nbhs_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_nbbase.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 1" ;;
     meter_pmhs_it) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --rope index_time" ;;
     meter_pmhs_it_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --rope index_time --seed 1" ;;
     meter_pmhs_nx) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --note-xattn 2" ;;
@@ -216,6 +221,7 @@ meter_eval_flags() {  # how a finished meter run is tuned before its evaluation
     meter_v4_gq_pmho) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_ho.json" ;;
     meter_v4_gq_pmhs|meter_v4_gq_pmhs_ptr|meter_v4_gq_pmhs_ptr_s1|meter_v4_gq_pmhs_ptr_s2|meter_v6_pmhs) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
     meter_pmhs_*) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
+    meter_nbhs*) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_nbbase.json" ;;
     *) echo "--tune" ;;
   esac
 }
