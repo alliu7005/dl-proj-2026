@@ -1,6 +1,6 @@
 #!/bin/bash
 # OMR-NED (Rubato's metric, arXiv 2605.24291) of our best system and Beyer & Dai on the ASAP test's real
-# performances (performance MIDI in), against the ASAP scores (on the login node from the repo root):
+# performances with audio (Transkun's transcription, and the performance MIDI), against the ASAP scores (on the login node from the repo root):
 #   bash pace/omr_ned.sh            [SYSTEMS=a,b to choose; finished pairs are skipped on a rerun]
 # K CPU jobs (default 12; the queue caps jobs per user), each scoring every K-th (system, performance) pair:
 # musicdiff takes minutes on a short piece, longer on a long one.

@@ -17,14 +17,20 @@ import time
 from pathlib import Path
 
 DEFAULT_SYSTEMS = "beyer_dai,v2_nl_gq_tpgs_meter_v4_gq_pmhs_d95_tidy_pm_rpm_hos"
-# Rubato's Table 2, ASAP-Beyer (25 recordings), OMR-NED %
-PAPER = [("Rubato (audio)", 78.7), ("Oracle MIDI -> M2ST (Beyer & Dai)", 87.9), ("Aria -> M2ST (audio)", 86.8),
-         ("Oracle MIDI -> PM2S", 92.6)]
+# Rubato's Table 2, ASAP-Beyer (25 recordings), OMR-NED %. Our real = Transkun on the audio (their "Tkun ->"
+# rows); our clean = the performance MIDI (their "Oracle MIDI" rows).
+PAPER = [("Rubato (audio, end to end)", 78.7), ("Aria -> M2ST (audio)", 86.8), ("Tkun -> M2ST (audio)", 89.3),
+         ("Tkun -> PM2S (audio)", 92.7), ("Oracle MIDI -> M2ST", 87.9), ("Oracle MIDI -> PM2S", 92.6)]
+INPUT = {"real": "Transkun's transcription of the MAESTRO audio", "clean": "the performance MIDI"}
 
 
 def entries(args) -> list[dict]:
+    """The chosen conditions' performances; clean only for those that also have a real (audio) version,
+    which are the paper's ASAP-Beyer recordings (Beyer & Dai's test performances with MAESTRO audio)."""
     keep = set(args.conditions.split(","))
-    return [e for e in json.loads(Path(args.manifest).read_text()) if e["condition"] in keep]
+    es = json.loads(Path(args.manifest).read_text())
+    audio = {e["slug"] for e in es if e["condition"] == "real"}
+    return [e for e in es if e["condition"] in keep and e["slug"] in audio]
 
 
 def tasks(args) -> list[tuple[str, dict]]:
@@ -74,28 +80,32 @@ def report(args) -> None:
     out = Path(args.out) / "omr_ned"
     es = entries(args)
     systems = args.systems.split(",")
-    got = {s: {} for s in systems}
-    for s in systems:
-        for e in es:
-            p = out / s / f"{e['condition']}_{e['slug']}.json"
-            if p.exists():
-                r = json.loads(p.read_text())
-                if "omr_ned" in r:
-                    got[s][e["slug"]] = 100 * r["omr_ned"]
-    common = [e["slug"] for e in es if all(e["slug"] in got[s] for s in systems)]
-    lines = [f"# OMR-NED on our ASAP test ({args.conditions}, performance MIDI in), lower is better",
-             "", f"{len(common)} of {len(es)} performances scored for every system (means over those).", "",
-             "| system | OMR-NED % | ±95% CI | scored |", "|---|---|---|---|"]
-    for s in systems:
-        xs = [got[s][k] for k in common]
-        if xs:
-            lines.append(f"| {s} | {sum(xs) / len(xs):.1f} | {boot(xs):.1f} | {len(got[s])}/{len(es)} |")
-    if len(systems) >= 2 and common:
-        a, b = systems[-1], systems[0]
-        d = [got[a][k] - got[b][k] for k in common]
-        lines += ["", f"Paired, {a} minus {b}: {sum(d) / len(d):+.1f} ±{boot(d):.1f} "
-                  f"(better on {sum(x < 0 for x in d)}/{len(d)} performances)"]
-    lines += ["", "Rubato's Table 2 on ASAP-Beyer (25 recordings), for reference:", "",
+    lines = ["# OMR-NED on Beyer & Dai's test performances with audio (the paper's ASAP-Beyer), lower is better", ""]
+    for cond in args.conditions.split(","):
+        ces = [e for e in es if e["condition"] == cond]
+        got = {s: {} for s in systems}
+        for s in systems:
+            for e in ces:
+                p = out / s / f"{cond}_{e['slug']}.json"
+                if p.exists():
+                    r = json.loads(p.read_text())
+                    if "omr_ned" in r:
+                        got[s][e["slug"]] = 100 * r["omr_ned"]
+        common = [e["slug"] for e in ces if all(e["slug"] in got[s] for s in systems)]
+        lines += [f"## {cond}: input is {INPUT.get(cond, cond)}", "",
+                  f"{len(common)} of {len(ces)} performances scored for every system (means over those).", "",
+                  "| system | OMR-NED % | ±95% CI | scored |", "|---|---|---|---|"]
+        for s in systems:
+            xs = [got[s][k] for k in common]
+            if xs:
+                lines.append(f"| {s} | {sum(xs) / len(xs):.1f} | {boot(xs):.1f} | {len(got[s])}/{len(ces)} |")
+        if len(systems) >= 2 and common:
+            a, b = systems[-1], systems[0]
+            d = [got[a][k] - got[b][k] for k in common]
+            lines += ["", f"Paired, {a} minus {b}: {sum(d) / len(d):+.1f} ±{boot(d):.1f} "
+                      f"(better on {sum(x < 0 for x in d)}/{len(d)} performances)"]
+        lines.append("")
+    lines += ["Rubato's Table 2 on ASAP-Beyer (25 recordings), for reference:", "",
               "| system | OMR-NED % |", "|---|---|"] + [f"| {n} | {v} |" for n, v in PAPER]
     (out / "results.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -109,7 +119,7 @@ def main(argv=None) -> None:
     ap.add_argument("--systems", default=DEFAULT_SYSTEMS)
     ap.add_argument("--manifest", default="outputs/system_eval/manifest.json")
     ap.add_argument("--out", default="outputs/system_eval")
-    ap.add_argument("--conditions", default="real")
+    ap.add_argument("--conditions", default="real,clean")
     args = ap.parse_args(argv)
     if args.mode == "count":
         print(len(tasks(args)))
