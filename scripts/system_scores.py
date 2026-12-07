@@ -77,7 +77,8 @@ def system_name(run: str | None, mode: str, midi_beats: str, v2: str | None, cle
                 fix_jumps: bool = False, timing_beats: bool = False, beat_decode: bool = False,
                 two_voices: bool = False, pkspell: bool = False, engraving: bool = False, swing: bool = False,
                 dur_chooser: bool = False, grid: str = "meter", refine: float = 0.0, simplicity: float = 0.0,
-                simplify: bool = False, grid_run: str = "sf_base_reg_cab_c128", seq_beats: str = "default") -> str:
+                simplify: bool = False, grid_run: str = "sf_base_reg_cab_c128", seq_beats: str = "default",
+                joint: float = 0.0, complete: float = 1.0) -> str:
     """The folder (and table row) of a system under outputs/system_eval (v2 with another deletion
     threshold: _d<percent>, _keepall for none; with tidied written lengths: _tidy; glissandos written
     as glissandos: _gl; triplets the timing contradicts made straight: _tc; beats the timing says are straight: _tb;
@@ -92,7 +93,8 @@ def system_name(run: str | None, mode: str, midi_beats: str, v2: str | None, cle
                 + ("_tc" if timing_check else "") + ("_tb" if timing_beats else "") + ("_rd" if readable else "") + ("_jf" if fix_jumps else "")
                 + ("_bd" if beat_decode else "") + ("_tv" if two_voices else "")
                 + ("_ps" if pkspell else "") + ("_eg" if engraving else "") + ("_sw" if swing else "")
-                + ("_dc" if dur_chooser else "") + GRID_SUFFIX[grid]
+                + ("_dc" if dur_chooser else "") + ("_jd" if joint else "")
+                + (f"_cp{round(complete * 100)}" if complete < 1 else "") + GRID_SUFFIX[grid]
                 + (f"_{grid_run}" if grid == "seq2seq" and grid_run != GRID_RUN else "") + ("_rf" if refine else "")
                 + (f"_sp{round(simplicity * 10)}" if simplicity else "") + ("_sl" if simplify else "")
                 + BEAT_SUFFIX[clean_beats]
@@ -159,6 +161,12 @@ def main(argv=None):
     ap.add_argument("--dur-chooser", action="store_true",
                     help="v2: each written length chosen among the labeller's top 4 from the notes around it "
                          "(src/dur_chooser.py, dur_chooser.pt next to the labeller); its own system (_dc)")
+    ap.add_argument("--joint", type=float, default=0.0,
+                    help="v2: positions and lengths decoded together (src/structure.py joint_decode; the value weighs "
+                         "same-onset attention where the labeller has it) (_jd)")
+    ap.add_argument("--complete", type=float, default=1.0,
+                    help="v2: missing chord tones added above this probability (a labeller trained with --completion) "
+                         "(_cp<percent>)")
     ap.add_argument("--grid", default="meter", choices=list(GRID_SUFFIX),
                     help="v2: where the grid comes from (src/grid_sources.py): the meter model; oracle (_og): a perfect "
                          "meter model on the tracked beats where the ground truth reaches; oracle_beats (_ogt): the "
@@ -209,7 +217,7 @@ def main(argv=None):
                           timing_beats=args.timing_beats, beat_decode=args.beat_decode, two_voices=args.two_voices,
                           pkspell=args.pkspell, engraving=args.engraving, swing=args.swing,
                           dur_chooser=args.dur_chooser, refine=args.refine, simplicity=args.simplicity,
-                          simplify=args.simplify_lengths)
+                          simplify=args.simplify_lengths, joint=args.joint, complete=args.complete)
         if args.dur_chooser and pipe.dur_chooser is None:
             raise SystemExit(f"--dur-chooser: no {runs / lab / 'dur_chooser.pt'} (scripts/train_dur_chooser.py)")
         if args.beat_decode and pipe.beat_params is None:
@@ -247,7 +255,7 @@ def main(argv=None):
                          args.tidy, args.real_beats, args.glissando, args.timing_check, args.readable, args.fix_jumps,
                          args.timing_beats, args.beat_decode, args.two_voices, args.pkspell, args.engraving, args.swing,
                          args.dur_chooser, args.grid, args.refine, args.simplicity, args.simplify_lengths,
-                         args.grid_run, args.seq_beats)
+                         args.grid_run, args.seq_beats, args.joint, args.complete)
     if args.beats_tag:   # another tracker's beats of the recordings: its own system
         system += f"_bt{args.beats_tag}"
     out = Path(args.out) / system

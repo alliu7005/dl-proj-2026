@@ -402,6 +402,11 @@ class ScoreSegmentDataset(Dataset):
                                         f"scripts/track_beats.py (tracked) first")
             self._beats = load_beats(path)
         self.notelabels = bool(notelabels)
+        self.completion = 0   # > 0: "comp", each note's missing chord tones (src/structure.py completion_targets)
+        # training on predicted grids: {performance: [grids]} of meter models that never saw the piece
+        # (scripts/oof_grids.py), used for pred_share of the windows, the labels mapped into them
+        # (src/structure.py relabel_on_grid)
+        self.pred_grids, self.pred_share = None, 0.0
         self._nl = None
         if self.notelabels:
             from .notelabels import LabelSpace, load_split
@@ -662,9 +667,25 @@ class ScoreSegmentDataset(Dataset):
                                    + ([position_columns(notes[:, 1], bt, self.beat_fill)] if self.beat_positions else []), axis=1)
         extra = {}
         if nl is not None:
-            from .notelabels import IGNORE, contradicted, grid_features, score_notes, targets, written_spans
+            from .notelabels import IGNORE, contradicted, grid_features, score_notes, targets, window_frame, written_spans
             contra = None
-            if self.grid_override is not None and i in self.grid_override:
+            nl_true, pos_ok = nl, None
+            pg = None
+            if (self.pred_grids is not None and self.grid_override is None
+                    and self.store.meta[i]["performance"] in self.pred_grids
+                    and np.random.default_rng((self.seed, self.epoch, i, 17)).random() < self.pred_share):
+                from scripts.eval_labeller import grid_for
+                m_ = self.store.meta[i]
+                live = notes[:, 1][notes[:, 1] >= 0]
+                t_mid = float(m_["perf_t0"]) + (float(np.median(live)) / tempo if len(live) else 0.0)
+                g = grid_for(self.pred_grids[m_["performance"]], t_mid)
+                pg = window_frame(g, float(m_["perf_t0"]), notes[:, 1] / tempo, int(g.get("key", 0)))
+            if pg is not None:
+                from .structure import relabel_on_grid
+                g_t, g_q, win = np.asarray(pg[0]) * tempo, pg[1], pg[2]
+                win_true = score_notes(self.vocab.decode(tokens.tolist()))[1]
+                nl, pos_ok = relabel_on_grid(nl, win_true, notes[:, 1], g_t, g_q, win)
+            elif self.grid_override is not None and i in self.grid_override:
                 g_t, g_q, win = self.grid_override[i]
                 g_t = np.asarray(g_t) * tempo
             else:
@@ -681,6 +702,8 @@ class ScoreSegmentDataset(Dataset):
             tg, fl = targets(nl, bar_est, self.label_space)
             if contra is not None:          # the performance contradicts the written split: not learned
                 tg[contra > 0, 2:5] = IGNORE
+            if pos_ok is not None:          # a predicted grid the labels could not be mapped into
+                tg[~pos_ok, 1:5] = IGNORE
             s_on, s_end = written_spans(nl, win)
             if contra is not None:
                 s_end[contra > 0] = -1
@@ -690,6 +713,10 @@ class ScoreSegmentDataset(Dataset):
                      "pos_est": torch.from_numpy(pos_est.astype(np.float32))}
             if contra is not None:
                 extra["contradicted"] = torch.from_numpy(contra)
+            if self.completion:
+                from .structure import completion_targets
+                snotes = score_notes(self.vocab.decode(tokens.tolist()))[0]
+                extra["comp"] = torch.from_numpy(completion_targets(nl_true, notes[:, 0], snotes, self.completion))
         item = {"notes": torch.from_numpy(feats), "roles": torch.from_numpy(roles),
                 "target": torch.from_numpy(target), "prompt_len": len(head), **extra}
         if self.keep_raw:  # rows follow "notes" / "roles"
@@ -728,7 +755,7 @@ def collate(batch, pad_id: int = 0):
                 lab[k, : len(b[key])] = b[key]
             out[key] = lab
     for key, fill in (("labels", -1), ("flags", -1), ("bar_est", 0), ("pos_est", 0.0),
-                      ("score_on", -1.0), ("score_end", -1.0)):  # note labeller
+                      ("score_on", -1.0), ("score_end", -1.0), ("comp", -1)):  # note labeller
         if key in batch[0]:
             shape = (B, n) + tuple(batch[0][key].shape[1:])
             t_ = torch.full(shape, fill, dtype=batch[0][key].dtype)

@@ -136,6 +136,9 @@ meter_flags() {
     meter_pmhs_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 1" ;;
     meter_pmhs_s2) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 2" ;;
     meter_pmhs_s3) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 3" ;;
+    # pace/roadmap2.sh: the pmhs recipe without one half of the pieces each (out-of-fold grids, scripts/oof_grids.py)
+    meter_oof0) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --fold 0/2" ;;
+    meter_oof1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_hos.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --fold 1/2" ;;
     # the same recipe for NoteBeats' beats (pace/roadmap1.sh; run with PM2S_WEIGHTS=outputs/runs/nb_base/best.pt PM2S_TAG=nbbase)
     meter_nbhs) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_nbbase.json --real-beats simulated --tracked pm2s --tracked-share 0.5" ;;
     meter_nbhs_s1) echo "--gangqinpu --gangqinpu-share 0.5 --steps 60000 --patience 8 --beat-noise configs/beat_noise_pm2s_nbbase.json --real-beats simulated --tracked pm2s --tracked-share 0.5 --seed 1" ;;
@@ -222,6 +225,7 @@ meter_eval_flags() {  # how a finished meter run is tuned before its evaluation
     meter_v4_gq_pmhs|meter_v4_gq_pmhs_ptr|meter_v4_gq_pmhs_ptr_s1|meter_v4_gq_pmhs_ptr_s2|meter_v6_pmhs) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
     meter_pmhs_*) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
     meter_nbhs*) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_nbbase.json" ;;
+    meter_oof*) echo "--tune --tempo-prior --tune-noise configs/beat_noise_pm2s_hos.json" ;;
     *) echo "--tune" ;;
   esac
 }
@@ -256,6 +260,13 @@ nl_flags() {
     nl_gq_s) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor" ;;
     nl_gq_s_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --seed 1" ;;
     nl_gq_tpgs) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid" ;;
+    # pace/roadmap2.sh: same-onset attention, the missing chord tones, out-of-fold meter grids (src/structure.py)
+    nl_gq_tpgs_rel) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --relations" ;;
+    nl_gq_tpgs_rel_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --relations --seed 1" ;;
+    nl_gq_tpgs_cp) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --completion 12" ;;
+    nl_gq_tpgs_cp_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --completion 12 --seed 1" ;;
+    nl_gq_tpgs_oof) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --pred-grids data/processed/meter/oof_grids.pkl --pred-share 0.5" ;;
+    nl_gq_tpgs_oof_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --pred-grids data/processed/meter/oof_grids.pkl --pred-share 0.5 --seed 1" ;;
     nl_gq_tpgs_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --seed 1" ;;
     # pace/attention2.sh: nl_gq_tpgs with beat-level attention (two layers over the grid's beats, halfway up)
     nl_gq_tpgs_bl) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --beat-level 2" ;;
@@ -311,6 +322,8 @@ v2_flags() {  # the options after a v2 spec's colon -> system_scores.py flags
       eg) out="$out --engraving" ;;
       sw) out="$out --swing" ;;
       dc) out="$out --dur-chooser" ;;
+      jd) out="$out --joint 1" ;;
+      cp[0-9]*) out="$out --complete 0.${o#cp}" ;;
       og) out="$out --grid oracle" ;;
       ogt) out="$out --grid oracle_beats" ;;
       s2g) out="$out --grid seq2seq" ;;
@@ -324,7 +337,7 @@ v2_flags() {  # the options after a v2 spec's colon -> system_scores.py flags
       rpm) out="$out --real-beats pm2s" ;;
       rsb) out="$out --real-beats synth" ;;
       d[0-9]*) out="$out --delete-above 0.${o#d}" ;;
-      *) echo "unknown v2 option $o (tidy, gl, tc, tb, bd, rd, jf, tv, ps, eg, sw, dc, og, ogt, s2g, s2gq, rf, sl, sp<10x>, d<percent>, keepall, missing, pm, rpm, rsb)" >&2; return 1 ;;
+      *) echo "unknown v2 option $o (tidy, gl, tc, tb, bd, rd, jf, tv, ps, eg, sw, dc, og, ogt, s2g, s2gq, rf, sl, sp<10x>, d<percent>, keepall, missing, pm, rpm, rsb, jd, cp<percent>)" >&2; return 1 ;;
     esac
   done
   echo "$out"

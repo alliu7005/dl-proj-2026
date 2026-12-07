@@ -149,6 +149,16 @@ def main(argv=None):
     ap.add_argument("--successor", action="store_true",
                     help="successor attention (src/labeller.py): each note also points at the note its written length "
                          "reaches; scripts/tune_successor.py tunes how much decoding trusts it")
+    ap.add_argument("--relations", action="store_true",
+                    help="same-onset attention (src/structure.py): which notes are written at the same onset; decoding "
+                         "uses it in the joint decoding (system option jd)")
+    ap.add_argument("--completion", type=int, default=0,
+                    help="> 0: each note also predicts its onset's missing chord tones, intervals -c..c semitones "
+                         "(src/structure.py; system option cp<percent> adds them above that probability)")
+    ap.add_argument("--pred-grids", default="",
+                    help="out-of-fold meter grids of the training performances (scripts/oof_grids.py): --pred-share of "
+                         "the windows are framed by them, the labels mapped into them (src/structure.py relabel_on_grid)")
+    ap.add_argument("--pred-share", type=float, default=0.5)
     ap.add_argument("--beat-level", type=int, default=0,
                     help="n attention layers over the grid's beats halfway up (src/attention_blocks.py BeatHierarchy)")
     ap.add_argument("--rope", default="time", choices=["time", "time_pitch", "time_pitch_grid"],
@@ -248,6 +258,16 @@ def main(argv=None):
     for part in parts:
         part.grid_noise = gnoise
         part.mask_contradicted = bool(args.mask_contradicted)
+        part.completion = int(args.completion)
+    if args.pred_grids:
+        import pickle
+        from collections import defaultdict as _dd
+        by_perf = _dd(list)
+        for g in pickle.load(open(args.pred_grids, "rb")).values():
+            by_perf[g["performance"]].append(g)
+        for part in parts:
+            part.pred_grids, part.pred_share = dict(by_perf), float(args.pred_share)
+        print(f"predicted grids: {len(by_perf)} performances, {args.pred_share:.0%} of their windows", flush=True)
     note_len = np.minimum(note_len + args.context_before + args.context_after, args.max_notes)
     coll = TruncatingCollate(args.max_notes, 10 ** 9)
     batches = TokenBudgetBatches(sampler, note_len, note_len, args.batch_notes, args.batch_notes, seed=args.seed)
@@ -268,6 +288,10 @@ def main(argv=None):
         cfg["rope"] = args.rope
     if args.beat_level:
         cfg["beat_level"] = args.beat_level
+    if args.relations:
+        cfg["relations"] = True
+    if args.completion:
+        cfg["completion"] = args.completion
     stats = data / "feature_stats.json"
     if stats.exists():
         st = json.loads(stats.read_text())
@@ -389,6 +413,14 @@ def main(argv=None):
                 if "succ" in out:   # in training only: the validation loss stays comparable with other labellers'
                     sl = successor_loss(out["succ"], b["score_on"], b["score_end"], b["labels"][..., 5])
                     loss, parts = loss + sl, {**parts, "succ": float(sl.detach())}
+                if "same" in out:
+                    from src.structure import same_onset_loss
+                    sm = same_onset_loss(out["same"], b["score_on"])
+                    loss, parts = loss + sm, {**parts, "same": float(sm.detach())}
+                if "comp" in out and "comp" in b:
+                    from src.structure import completion_loss
+                    cl = completion_loss(out["comp"], b["comp"])
+                    loss, parts = loss + cl, {**parts, "comp": float(cl.detach())}
                 loss.backward()
                 for g in opt.param_groups:
                     g["lr"] = lr_at(step)

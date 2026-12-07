@@ -633,8 +633,9 @@ class V2Pipeline(_FrontEnd):
                  beat_decode: bool = False, two_voices: bool = False, tempo_marks: bool = False,
                  grid_tempo: bool = True, pkspell: bool = False, engraving: bool = False, swing: bool = False,
                  dur_chooser: bool = False, one_meter: float | None = None, refine: float = 0.0,
-                 simplicity: float = 0.0, simplify: bool = False):
-        """``glissando``: find glissandos in the notes (src/glissando.py) and write each as its first
+                 simplicity: float = 0.0, simplify: bool = False, joint: float = 0.0, complete: float = 1.0):
+        """``joint`` > 0: positions and lengths decoded together, ``complete`` < 1: missing chord tones added above
+        that probability (src/structure.py; src/labeller.py placed_notes). ``glissando``: find glissandos in the notes (src/glissando.py) and write each as its first
         and last note joined by a "gliss." line, not as the run of notes. ``timing_check``: a note
         written on a triplet position but played on a straight eighth or sixteenth is moved there
         (src/timing.py). ``readable``: rests of a 16th or less closed, overlaps of a 16th or less
@@ -706,6 +707,7 @@ class V2Pipeline(_FrontEnd):
         self.simplify = bool(simplify)     # rare written lengths made plain (src/readable.py simplify_lengths)
         self.simplicity = float(simplicity)   # rarer rhythms cost extra (src/labeller.py rhythm_complexity)
         self.refine = float(refine)        # the labeller's bar lines fed back to the meter decoder (src/grid_sources.py)
+        self.joint, self.complete = float(joint), float(complete)
         self.info = {"system": "v2", "labeller": str(labeller_ckpt), "meter": str(meter_ckpt),
                      "params_M": round((n_lab + n_met) / 1e6, 1), "device": str(self.device),
                      "decode": self.decode_cfg.to_dict()}
@@ -808,6 +810,7 @@ class V2Pipeline(_FrontEnd):
         bparams = self.beat_params if bd else None   # None also when not tuned
         dc = dict(dur_chooser=self.dur_chooser, frames=frames) if self.dur_chooser is not None else {}
         dc["simplicity"] = self.simplicity
+        dc.update(joint=self.joint, complete=self.complete)
         placed = predict_placed(self.labeller, items, coll, self.device, self.amp, self.space, carried=False,
                                 delete_above=delete_above, beat_decode=bparams, **dc)
         staves = piece_staves([p.staff for pl in placed for p in pl])

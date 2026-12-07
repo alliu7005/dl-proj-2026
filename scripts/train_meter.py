@@ -363,6 +363,10 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="auto")
     ap.add_argument("--normal-priority", action="store_true")
+    ap.add_argument("--fold", default="",
+                    help="K/N: train without the pieces of fold K of N (src/structure.py piece_fold), so the model's "
+                         "grids of those pieces are out of fold (scripts/oof_grids.py; the labeller then trains on "
+                         "them: train_labeller.py --pred-grids)")
     ap.add_argument("--data", default="data/processed")
     ap.add_argument("--runs-dir", default="outputs/runs")
     args = ap.parse_args(argv)
@@ -394,6 +398,13 @@ def main(argv=None):
             sources[k] = [p for p in sources[k] if p.get("source") not in excluded]
             if len(sources[k]) < before:
                 print(f"{k}: {before - len(sources[k])} performances of {sorted(excluded)} left out", flush=True)
+    if args.fold:
+        from src.structure import fold_key, piece_fold
+        fk, fn = (int(x) for x in args.fold.split("/"))
+        for k in list(sources):
+            before = len(sources[k])
+            sources[k] = [p for p in sources[k] if piece_fold(fold_key(p), fn) != fk]
+            print(f"{k}: fold {fk}/{fn} left out, {before - len(sources[k])} of {before} performances", flush=True)
     tracked_list = [t for t in args.tracked.split(",") if t and t != "none"]
     import re
     bad = [t for t in tracked_list if not re.fullmatch(r"(beat_this|beat_this_render)(_[A-Za-z0-9]+)?|pm2s", t)]

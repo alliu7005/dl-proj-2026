@@ -60,6 +60,8 @@ class LabellerConfig:
     successor: bool = False    # successor attention: each note points at the note its written length reaches
     beat_level: int = 0        # > 0: halfway up, the notes of each grid beat pooled, n attention layers over the beats,
                                # added back to the notes (src/attention_blocks.py BeatHierarchy)
+    relations: bool = False    # same-onset attention: which notes are written at the same onset (src/structure.py)
+    completion: int = 0        # > 0: each note's missing chord tones, intervals -c..c semitones (src/structure.py)
     n_pos: int = N_POS
     n_staff: int = N_STAFF
     n_flags: int = N_FLAGS
@@ -102,6 +104,11 @@ class NoteLabeller(nn.Module):
         if c.successor:
             self.succ_q, self.succ_k = nn.Linear(c.d_model, c.d_model), nn.Linear(c.d_model, c.d_model)
             self.succ_none = nn.Linear(c.d_model, 1)
+        if c.relations:
+            self.same_q, self.same_k = nn.Linear(c.d_model, c.d_model), nn.Linear(c.d_model, c.d_model)
+        if c.completion:
+            self.comp = nn.Linear(c.d_model, 2 * c.completion + 1)
+        self.same_weight = 1.0   # how much joint decoding trusts same-onset attention
         self.succ_weight = 1.0   # how much decoding trusts it (scripts/tune_successor.py -> succ.json)
         dh = c.d_model // c.n_heads
         if c.rope not in ("time", "time_pitch", "time_pitch_grid"):
@@ -167,7 +174,24 @@ class NoteLabeller(nn.Module):
         res["keep"] = res["keep"][..., 0]
         if self.cfg.successor:
             res["succ"] = self._successors(h, onset, note_mask, cos, sin)
+        if self.cfg.relations:
+            res["same"] = self._same_onset(h, onset, note_mask, cos, sin)
+        if self.cfg.completion:
+            res["comp"] = self.comp(h)
         return res
+
+    def _same_onset(self, h, onset, note_mask, cos, sin):
+        """[B, N, N] logits: is the other note written at the same onset as this one (src/structure.py). Notes
+        played more than SAME_WINDOW seconds apart, and the note itself, are not compared (-1e4)."""
+        from .structure import SAME_WINDOW
+        B, N, D = h.shape
+        H = self.cfg.n_heads
+        q, k = (rope(f(h).view(B, N, H, D // H).transpose(1, 2), cos, sin) for f in (self.same_q, self.same_k))
+        with torch.autocast(h.device.type, enabled=False):
+            s = (q.float() @ k.float().transpose(-1, -2)).sum(1) / math.sqrt(D)
+            ok = (note_mask[:, None] & note_mask[..., None] & ((onset[:, None] - onset[..., None]).abs() < SAME_WINDOW)
+                  & ~torch.eye(N, dtype=torch.bool, device=h.device))
+            return s.masked_fill(~ok, -1e4)
 
     def _successors(self, h, onset, note_mask, cos, sin):
         """[B, N, N + 1] logits: which note each note's written length reaches (its "successor": the next note of its
@@ -281,7 +305,8 @@ def keep_mask(keep_logits: torch.Tensor, delete_above: float = 0.5) -> torch.Ten
 
 def placed_notes(out: dict, b: int, pitches, bar_est, own: np.ndarray, space, staves: int = 0,
                  delete_above: float = 0.5, pos_est=None, beat_decode=None, dur_chooser=None,
-                 frame=None, perf=None, simplicity: float = 0.0, succ=None) -> list[Placed]:
+                 frame=None, perf=None, simplicity: float = 0.0, succ=None, joint: float = 0.0,
+                 complete: float = 1.0, completion: int = 0) -> list[Placed]:
     """Item ``b`` of a batch's predictions -> the notes to render: every own note (window or
     carried, ``own`` mask over the item's notes; context notes belong to other windows) the keep
     head keeps, at its predicted bar (grid bar + correction, never before bar 0), position,
@@ -294,7 +319,10 @@ def placed_notes(out: dict, b: int, pitches, bar_est, own: np.ndarray, space, st
     ((onsets, durations) in seconds per item note): each length chosen among the dur head's top
     candidates from the placed notes around it (a length the beat decoding changed is kept).
     ``simplicity``: each position-in-beat and length class's logit lowered by this x its
-    rhythm_complexity, so a 32nd, triplet or quintuplet must be clearly likelier to be written."""
+    rhythm_complexity, so a 32nd, triplet or quintuplet must be clearly likelier to be written.
+    ``joint`` > 0 (with ``succ``'s bar starts): positions and lengths chosen together (src/structure.py joint_decode,
+    same-onset attention at this weight when the model has it) after the choices above. ``complete`` < 1: missing chord
+    tones added above this probability (src/structure.py add_completions; ``completion``: the model's interval range)."""
     n = min(len(own), out["keep"].shape[1])  # the batch pads every item to its longest one
     if simplicity > 0:   # the rarer subdivisions cost extra (complexity_penalties)
         ps, pd = complexity_penalties(space, out["sub"].device)
@@ -326,12 +354,21 @@ def placed_notes(out: dict, b: int, pitches, bar_est, own: np.ndarray, space, st
                                 np.array([float(d) for d in space.durs]), float(weight))
         free = use & (pick["dur"] == first_dur)                  # a length the beat decoding changed is kept
         pick["dur"] = np.where(free, new, pick["dur"])
+        if joint > 0:
+            from .structure import joint_decode
+            lg = {k: out[k][b, :n].float().cpu().numpy() for k in ("delta", "pos", "sub", "dur")}
+            lg["succ"] = full
+            lg["same"] = out["same"][b, :n, :n].float().cpu().numpy() if "same" in out else None
+            joint_decode(lg, pick, bar_est, starts, use, space, float(weight), float(joint))
     res = []
     for i in np.nonzero(np.asarray(own[:n], bool) & keep)[0]:
         grace, arp, orns = unflag(int(sum(int(v) << k for k, v in enumerate(flags[i]))))
         bar = max(0, int(bar_est[i]) + int(pick["delta"][i]) - 1)
         res.append(Placed(bar, space.pos_value(pick["pos"][i], pick["sub"][i]), int(round(float(pitches[i]))),
                           space.dur_value(pick["dur"][i]), int(pick["staff"][i]), grace, arp, orns, int(i)))
+    if complete < 1.0 and "comp" in out and completion:
+        from .structure import add_completions
+        add_completions(res, out["comp"][b, :n].float().cpu().numpy(), int(completion), float(complete))
     if dur_chooser is not None and frame is not None and perf is not None and res:
         dur_chooser.apply(res, frame, out["dur"][b, :n].float().cpu().numpy(), np.asarray(perf[0])[:n],
                           np.asarray(perf[1])[:n], space, keep=np.asarray(pick["dur"] != first_dur))
@@ -393,13 +430,15 @@ def load_labeller(path, device) -> NoteLabeller:
 def predict_placed(model, items: list[dict], coll, device, amp: bool, space, batch_size: int = 32,
                    carried: bool = True, staves: int = 0, delete_above: float = 0.5,
                    beat_decode=None, dur_chooser=None, frames: list | None = None,
-                   simplicity: float = 0.0) -> list[list[Placed]]:
+                   simplicity: float = 0.0, joint: float = 0.0, complete: float = 1.0,
+                   oracle=None) -> list[list[Placed]]:
     """Label dataset items (ScoreSegmentDataset(notelabels=True), or src/pipeline.py V2Pipeline's
     windows): the notes each keeps, placed in its window's bars. ``carried``: also the notes carried
     over from the window before (a window's target writes their continuation; a whole piece
     places each note once, in its own window). ``staves``, ``delete_above``, ``beat_decode`` (with
     the items' "pos_est"): see placed_notes. ``dur_chooser`` with ``frames`` (each item's window
-    bars): the lengths chosen by src/dur_chooser.py."""
+    bars): the lengths chosen by src/dur_chooser.py. ``joint``, ``complete``: see placed_notes. ``oracle``: a
+    function (outputs, batch) -> outputs (src/structure.py oracle_override), for the component oracle study."""
     from .dataset import ROLE_CARRIED, ROLE_WINDOW
     model.eval()
     res = [None] * len(items)
@@ -410,6 +449,8 @@ def predict_placed(model, items: list[dict], coll, device, amp: bool, space, bat
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
             out = model(b["notes"].to(device), b["note_mask"].to(device))
         out = {k: v.float() for k, v in out.items()}
+        if oracle is not None:
+            out = oracle(out, b)
         for r, i in enumerate(idx):
             it = items[i]
             own = (it["roles"] <= (ROLE_CARRIED if carried else ROLE_WINDOW)).numpy()
@@ -421,12 +462,15 @@ def predict_placed(model, items: list[dict], coll, device, amp: bool, space, bat
                                   perf=performed(model.cfg, it["notes"]) if ch is not None else None,
                                   simplicity=simplicity,
                                   succ=(model.succ_weight, item_bar_starts(it["notes"], it["bar_est"].numpy()))
-                                  if "succ" in out else None)
+                                  if "succ" in out else None,
+                                  joint=joint * getattr(model, "same_weight", 1.0) if joint else 0.0,
+                                  complete=complete, completion=int(out["comp"].shape[-1] // 2) if "comp" in out else 0)
     return res
 
 
 def predict_windows(model, items: list[dict], windows: list, coll, device, amp: bool, space,
-                    batch_size: int = 32, beat_decode=None) -> list[list[str]]:
+                    batch_size: int = 32, beat_decode=None, joint: float = 0.0, complete: float = 1.0,
+                    oracle=None) -> list[list[str]]:
     """Label dataset items (ScoreSegmentDataset(notelabels=True)) and render each as tokens in the
     frame ``windows[k]`` (src/notelabels.py Window: its bars' time / key signatures; Phase 1 gives
     the target's own). Returns one token list per item, in order. The window's own notes only:
@@ -435,5 +479,5 @@ def predict_windows(model, items: list[dict], windows: list, coll, device, amp: 
     it), so its untrained outputs are not rendered."""
     from .notelabels import render
     placed = predict_placed(model, items, coll, device, amp, space, batch_size, carried=False,
-                            beat_decode=beat_decode)
+                            beat_decode=beat_decode, joint=joint, complete=complete, oracle=oracle)
     return [render(w, pl) for w, pl in zip(windows, placed)]
