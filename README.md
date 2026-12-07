@@ -130,7 +130,8 @@ Each one has the vocabulary it was trained with beside it. Without `models/`, th
 
 | file | what |
 |---|---|
-| [docs/handoff.md](docs/handoff.md) | where things stand and the options for next steps: start here |
+| [docs/tried.md](docs/tried.md) | every idea tried, one line each, with its result; the best system and the open leads: **read before running anything** |
+| [docs/handoff.md](docs/handoff.md) | where things stand and the options for next steps |
 | [docs/experiments.md](docs/experiments.md) | every round: what it tried, the numbers, what they mean |
 | [docs/data.md](docs/data.md) | data sources, preprocessing, model inputs and outputs, noise model, transcriptions |
 | [docs/demo.md](docs/demo.md) | how the demo and `audio_to_score.py` work |

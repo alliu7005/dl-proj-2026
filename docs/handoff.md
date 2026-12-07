@@ -1,5 +1,8 @@
 # Handoff: where the project stands (2026-11-26)
 
+> **Out of date since 2026-12-07.** The current best system, every idea tried since and the open
+> leads are in [tried.md](tried.md). Read that first; this page is kept for its reasoning.
+
 The course deadline is **2026-12-04** (9 days). This page is for deciding what to do with them:
 - what exists;
 - how good it is, and how sure we are of that;
