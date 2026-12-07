@@ -2,8 +2,8 @@
 implementation at its default detail) of every system's MusicXML against the ASAP score: the metric of
 Rubato (arXiv 2605.24291, Table 2), so our numbers sit next to theirs.
 
-  rate:   python scripts/omr_ned.py rate --task N [--systems a,b] [--manifest ...]
-          one (system, performance) pair of the list below -> <out>/omr_ned/<system>/<slug>.json
+  rate:   python scripts/omr_ned.py rate --task N --of K [--systems a,b] [--manifest ...]
+          pairs N, N+of, ... of the (system, performance) list -> <out>/omr_ned/<system>/<slug>.json
   report: python scripts/omr_ned.py report [--systems a,b] -> <out>/omr_ned/results.md
 Needs musicdiff (its own venv: it wants a newer music21 than the Beyer & Dai env, pace/omr_ned.sh).
 """
@@ -32,10 +32,15 @@ def tasks(args) -> list[tuple[str, dict]]:
 
 
 def rate(args) -> None:
+    """Pairs task, task + of, task + 2*of, ... of the list (one job does several: the queue caps jobs)."""
+    for i in range(args.task, len(tasks(args)), args.of):
+        rate_one(args, *tasks(args)[i])
+
+
+def rate_one(args, system: str, e: dict) -> None:
     import musicdiff
     from musicdiff import DetailLevel
     out = Path(args.out)
-    system, e = tasks(args)[args.task]
     dst = out / "omr_ned" / system / f"{e['condition']}_{e['slug']}.json"
     if dst.exists():
         print(f"done already: {dst}")
@@ -100,6 +105,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=["rate", "report", "count"])
     ap.add_argument("--task", type=int)
+    ap.add_argument("--of", type=int, default=1)
     ap.add_argument("--systems", default=DEFAULT_SYSTEMS)
     ap.add_argument("--manifest", default="outputs/system_eval/manifest.json")
     ap.add_argument("--out", default="outputs/system_eval")
