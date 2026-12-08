@@ -14,7 +14,7 @@ fi
 SYS=${SYSTEMS:+--systems $SYSTEMS}
 N=$("$ENV/bin/python" scripts/omr_ned.py count $SYS)
 K=${K:-12}
-ID=$(sbatch --parsable -J omrned -o "slurm-omrned-%A_%a.out" -c 1 --mem=32G -t 16:00:00 --array=0-$((K - 1)) \
+ID=$(sbatch --parsable -J omrned -o "slurm-omrned-%A_%a.out" -c 1 --mem=${MEM:-128G} -t 16:00:00 --array=0-$((K - 1)) \
   --wrap="export OMP_NUM_THREADS=1; $ENV/bin/python scripts/omr_ned.py rate --task \$SLURM_ARRAY_TASK_ID --of $K $SYS")
 echo "omrned: array $ID ($K jobs for $N pairs)"
 R=$(sbatch --parsable -J omrned_report -o "slurm-omrned_report-%j.out" -c 1 --mem=4G -t 0:30:00 \

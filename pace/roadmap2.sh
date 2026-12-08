@@ -29,7 +29,9 @@ for f in "$BD/MIDI2ScoreTF.ckpt" outputs/runs/pm2s_hos/best.pt outputs/runs/mete
   configs/beat_noise_pm2s_hos.json outputs/system_eval/manifest.json "$GQOUT/manifest.json" "$V/manifest.json"; do
   [ -s "$f" ] || { echo "no $f: an earlier round makes it (pace/README.md, pace/attention2.sh)"; exit 1; }
 done
-if squeue -u "$USER" -h -o %j | grep -qE '^r2_'; then echo "these jobs are queued or running already"; exit 1; fi
+STAGE=${STAGE:-all}   # all; systems_a: only the r2_*_a system jobs again, then the scoring and the report
+case "$STAGE" in all|systems_a) ;; *) echo "STAGE must be all or systems_a"; exit 1 ;; esac
+if [ "$STAGE" = all ] && squeue -u "$USER" -h -o %j | grep -qE '^r2_'; then echo "these jobs are queued or running already"; exit 1; fi
 mkdir -p "$OUT"
 G=(--gres=gpu:1 "--constraint=${GPUS:-cuda13}")
 JOBS="PUBLISH=0 bash pace/v2_jobs.sh"
@@ -52,12 +54,13 @@ chain() {  # name, wrap: two 8-hour jobs one after another (the second resumes, 
   done
 }
 
+ends=""
+if [ "$STAGE" = all ]; then
 # phase 2: the oracle study (no training)
 OS="python scripts/oracle_study.py --run nl_gq_tpgs"
 submit r2_oracle "${G[@]}" -c 8 --mem=64G -t 8:00:00 --wrap="$PMENV; $OS --conditions val,val_real,val_gq && $OS --conditions clean,real && $OS --conditions clean,real --grid meter:meter_v4_gq_pmhs@pm2s_hos; $OS report"
 
 # training: the relation and chord-tone labellers; the fold meter models, their grids and the labellers trained on them
-ends=""
 chain r2_rel "source pace/common.sh; $JOBS labellers nl_gq_tpgs_rel nl_gq_tpgs_rel_s1 && $JOBS beatdecode nl_gq_tpgs_rel nl_gq_tpgs_rel_s1"
 ends="$ends:$ID"
 chain r2_cp "source pace/common.sh; $JOBS labellers nl_gq_tpgs_cp nl_gq_tpgs_cp_s1 && $JOBS beatdecode nl_gq_tpgs_cp nl_gq_tpgs_cp_s1"
@@ -65,10 +68,11 @@ ends="$ends:$ID"
 OOFGRIDS="[ -s $OOF ] || python scripts/oof_grids.py --runs meter_oof0,meter_oof1 --out $OOF"
 chain r2_oof "$PMENV; $JOBS meters meter_oof0 meter_oof1 && $OOFGRIDS && $JOBS labellers nl_gq_tpgs_oof nl_gq_tpgs_oof_s1 && $JOBS beatdecode nl_gq_tpgs_oof nl_gq_tpgs_oof_s1"
 ends="$ends:$ID"
+fi
 
 M=meter_v4_gq_pmhs
 J="tidy,d95,jf,bd,pm,rpm,missing"
-SA="nl_gq_tpgs+$M:tidy,d95,jf,bd,jd,pm,rpm,missing nl_gq_tpgs_s1+$M:tidy,d95,jf,bd,jd,pm,rpm,missing"
+SA=" nl_gq_tpgs+$M:tidy,d95,jf,bd,jd,pm,rpm,missing nl_gq_tpgs_s1+$M:tidy,d95,jf,bd,jd,pm,rpm,missing"
 for nl in nl_gq_tpgs_rel nl_gq_tpgs_rel_s1; do SA="$SA $nl+$M:$J $nl+$M:tidy,d95,jf,bd,jd,pm,rpm,missing"; done
 SB=""
 for nl in nl_gq_tpgs_cp nl_gq_tpgs_cp_s1; do
@@ -77,13 +81,19 @@ for nl in nl_gq_tpgs_cp nl_gq_tpgs_cp_s1; do
 done
 for nl in nl_gq_tpgs_oof nl_gq_tpgs_oof_s1; do SB="$SB $nl+$M:$J"; done
 ids=""
+DEP=${ends:+"--dependency=afterany$ends"}
 for set in val asap gq; do
   case $set in val) A="$VALSYS " ;; asap) A="" ;; gq) A="$GQSYS " ;; esac
-  submit "r2_${set}_a" "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany$ends" --wrap="$PMENV; $A$JOBS systems$SA"
+  submit "r2_${set}_a" "${G[@]}" -c 8 --mem=48G -t 8:00:00 ${DEP:+"$DEP"} --wrap="$PMENV; $A$JOBS systems$SA"
   ids="$ids:$ID"
-  submit "r2_${set}_b" "${G[@]}" -c 8 --mem=48G -t 8:00:00 "--dependency=afterany$ends" --wrap="$PMENV; $A$JOBS systems$SB"
-  ids="$ids:$ID"
+  if [ "$STAGE" = all ]; then
+    submit "r2_${set}_b" "${G[@]}" -c 8 --mem=48G -t 8:00:00 ${DEP:+"$DEP"} --wrap="$PMENV; $A$JOBS systems$SB"
+    ids="$ids:$ID"
+  fi
 done
+if [ "$STAGE" = systems_a ]; then   # and after the _b jobs still queued or running
+  for j in $(squeue -u "$USER" -h -o "%i %j" | awk '$2 ~ /^r2_(val|asap|gq)_b$/ {print $1}'); do ids="$ids:$j"; done
+fi
 submit r2_score -c 16 --mem=64G -t 6:00:00 "--dependency=afterany$ids" \
   --wrap="$BDENV; $SCORE --manifest $V/manifest.json --out $V --conditions clean,real; $SCORE; $SCORE --manifest $GQOUT/manifest.json --out $GQOUT --conditions gangqinpu,gangqinpu_real"
 S() { echo "v2_${1}_${M}_d95_tidy_jf_bd${2:-}_pm_rpm_hos"; }
@@ -100,6 +110,7 @@ CMP="python scripts/compare_systems.py --ablation ''$P"
 submit r2_report -c 2 --mem=8G -t 1:00:00 "--dependency=afterany:$ID" \
   --wrap="source pace/common.sh; $CMP --results $V/results.json --out $OUT/val.md; $CMP --out $OUT/test.md; $CMP --results $GQOUT/results.json --out $OUT/gangqinpu.md"
 
+[ "$STAGE" = all ] || { echo "$OUT/val.md, test.md, gangqinpu.md after r2_report"; exit 0; }
 # the grid oracle over roadmap1's grids (meter seeds, NoteBeats), once its scoring is done
 R1=$(squeue -u "$USER" -h -o "%i %j" | awk '$2 == "r1_score" {print $1}')
 GB="v2_nl_gq_tpgs_meter_v4_gq_pmhs_d95_tidy_jf_bd_pm_rpm_hos"

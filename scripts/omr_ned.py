@@ -39,8 +39,21 @@ def tasks(args) -> list[tuple[str, dict]]:
 
 def rate(args) -> None:
     """Pairs task, task + of, task + 2*of, ... of the list (one job does several: the queue caps jobs)."""
-    for i in range(args.task, len(tasks(args)), args.of):
-        rate_one(args, *tasks(args)[i])
+    sys.setrecursionlimit(200000)   # music21 recurses deeply on long scores
+    import threading
+    threading.stack_size(512 * 1024 * 1024)
+    errs = []
+
+    def go():
+        for i in range(args.task, len(tasks(args)), args.of):
+            try:
+                rate_one(args, *tasks(args)[i])
+            except Exception as e:  # noqa: BLE001  one score that musicdiff cannot handle: the others go on
+                errs.append(f"{tasks(args)[i][0]} {tasks(args)[i][1]['slug']}: {type(e).__name__}: {e}")
+                print("failed:", errs[-1], flush=True)
+    t = threading.Thread(target=go)
+    t.start()
+    t.join()
 
 
 def rate_one(args, system: str, e: dict) -> None:
