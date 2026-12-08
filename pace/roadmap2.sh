@@ -84,7 +84,9 @@ ids=""
 DEP=${ends:+"--dependency=afterany$ends"}
 for set in val asap gq; do
   case $set in val) A="$VALSYS " ;; asap) A="" ;; gq) A="$GQSYS " ;; esac
-  submit "r2_${set}_a" "${G[@]}" -c 8 --mem=48G -t 8:00:00 ${DEP:+"$DEP"} --wrap="$PMENV; $A$JOBS systems$SA"
+  old=$(squeue -u "$USER" -h -o "%i %j" | awk -v n="r2_${set}_a" '$2 == n {print $1; exit}')
+  if [ "$STAGE" = systems_a ] && [ -n "$old" ]; then ID=$old; echo "r2_${set}_a $ID already queued"
+  else submit "r2_${set}_a" "${G[@]}" -c 8 --mem=48G -t 8:00:00 ${DEP:+"$DEP"} --wrap="$PMENV; $A$JOBS systems$SA"; fi
   ids="$ids:$ID"
   if [ "$STAGE" = all ]; then
     submit "r2_${set}_b" "${G[@]}" -c 8 --mem=48G -t 8:00:00 ${DEP:+"$DEP"} --wrap="$PMENV; $A$JOBS systems$SB"
