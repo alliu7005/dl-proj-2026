@@ -49,6 +49,8 @@ def main(argv=None):
         ds = ScoreSegmentDataset(str(data / split), str(run / "vocab.json" if (run / "vocab.json").exists() else data / "vocab.json"),
                                  notelabels=True, context_before=model.cfg.context_before, context_after=model.cfg.context_after)
         ds.grid_noise = GridNoise.from_json(args.beat_noise, 1.0)
+        if getattr(model.cfg, "audio_dim", 0):
+            ds.use_audio(model.cfg.audio_dim)
         idx = np.sort(np.random.default_rng(1).choice(len(ds), min(args.windows, len(ds)), replace=False))
         items = [ds[int(i)] for i in idx]
         gts = [ds.vocab.decode(it["target"][it["prompt_len"]:-1].tolist()) for it in items]

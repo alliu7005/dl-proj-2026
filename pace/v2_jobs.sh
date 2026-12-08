@@ -265,6 +265,8 @@ nl_flags() {
     nl_gq_tpgs_rel_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --relations --seed 1" ;;
     nl_gq_tpgs_cp) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --completion 12" ;;
     nl_gq_tpgs_cp_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --completion 12 --seed 1" ;;
+    nl_gq_tpgs_au) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --audio" ;;
+    nl_gq_tpgs_au_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --audio --seed 1" ;;
     nl_gq_tpgs_oof) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --pred-grids data/processed/meter/oof_grids.pkl --pred-share 0.5" ;;
     nl_gq_tpgs_oof_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --pred-grids data/processed/meter/oof_grids.pkl --pred-share 0.5 --seed 1" ;;
     nl_gq_tpgs_s1) echo "--size base --grid-noise 0.8 --gangqinpu-share 0.5 --successor --rope time_pitch_grid --seed 1" ;;

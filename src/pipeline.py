@@ -49,7 +49,7 @@ from .beats import beat_features, grid_agreement, position_columns, window_beats
 from .decoding import (DEFAULT_GUARD_MARGIN, Scored, decode_pieces, decode_pieces_meter, decode_pieces_tsearch,
                        max_new_tokens)
 from .eval.plan import PIECE_MAX_BLIP
-from .preprocessing.performance import OFFSET, ONSET, load_performance
+from .preprocessing.performance import OFFSET, ONSET, PITCH, load_performance
 from .preprocessing.segment import SegmentConfig, cut_windows
 from .preprocessing.vocab import BOS, EOS, SEP, Vocab
 from .scoreformer import load_model
@@ -746,7 +746,7 @@ class V2Pipeline(_FrontEnd):
         g["key"] = estimate_key(notes)
         return g
 
-    def items(self, windows: list[dict], grid: dict) -> tuple[list[dict], list]:
+    def items(self, windows: list[dict], grid: dict, audio: np.ndarray | None = None) -> tuple[list[dict], list]:
         """The labeller's input for every window (the layout of src/dataset.py with notelabels and
         context notes: note features, standardised, then where the grid puts each note), and each
         window's frame in the grid."""
@@ -768,6 +768,13 @@ class V2Pipeline(_FrontEnd):
                 if "idx" in w:
                     w["src"] = w["idx"]
             f[:, cols] = (f[:, cols] - mean) / std
+            ad = int(getattr(self.cfg, "audio_dim", 0))
+            if ad:   # an audio-fusion labeller: each note's acoustic rows (src/audio_feats.py), zeros for context
+                af = np.zeros((len(f), ad), np.float32)
+                if audio is not None and "src" in w:
+                    own = roles <= ROLE_CARRIED
+                    af[own] = np.asarray(audio, np.float32)[np.asarray(w["src"])[own]]
+                f = np.concatenate([f, af], axis=1)
             g_t, g_q, win = window_frame(grid, w["t0"], w["notes"][:, 1], int(grid.get("key", 0)))
             gf, bar_est, pos_est = grid_features(notes[:, 1], g_t, g_q, win)
             f = np.concatenate([f, gf], axis=1)[: self.cfg.max_notes]
@@ -784,7 +791,7 @@ class V2Pipeline(_FrontEnd):
               tidy: bool | None = None, glissandi: list | None = None,
               drop: np.ndarray | None = None, timing_check: bool | None = None,
               readable: bool | None = None, timing_beats: bool | None = None,
-              beat_decode: bool | None = None) -> tuple[list[str], dict]:
+              beat_decode: bool | None = None, audio: np.ndarray | None = None) -> tuple[list[str], dict]:
         """Every note labelled in its window, all rendered in the grid's bars as one score.
         ``delete_above``: leave a note out only above this p(delete); ``tidy``: written lengths stop
         at the next onset of their staff when they run just past it (tidy_lengths). Defaults: the
@@ -804,7 +811,7 @@ class V2Pipeline(_FrontEnd):
         windows = performance_windows(notes, pedal, self.window_notes, context_before=int(self.cfg.context_before),
                                       context_after=int(self.cfg.context_after))
         progress("score", 0.0, f"labelling {len(windows)} windows")
-        items, frames = self.items(windows, grid)
+        items, frames = self.items(windows, grid, audio)
         coll = TruncatingCollate(self.cfg.max_notes, 10 ** 9)
         bd = self.beat_decode if beat_decode is None else bool(beat_decode)
         bparams = self.beat_params if bd else None   # None also when not tuned
@@ -904,7 +911,7 @@ class V2Pipeline(_FrontEnd):
             beat_source: str = "beat_this", glissando: bool | None = None, timing_check: bool | None = None,
             readable: bool | None = None, fix_jumps: bool | None = None, timing_beats: bool | None = None,
             beat_decode: bool | None = None, two_voices: bool | None = None, grid_given=None, logp_fn=None,
-            **_) -> Result:
+            audio_feats: np.ndarray | None = None, audio_path=None, **_) -> Result:
         """``beats``: (times, down) in the input's seconds, given instead of tracking them.
         ``grid_given``: the grid from elsewhere instead of the meter model's (a dict, or a function
         (notes, beats) -> dict or None: src/grid_sources.py); ``logp_fn``: see ``grid``.
@@ -982,8 +989,12 @@ class V2Pipeline(_FrontEnd):
             from .glissando import find_glissandi, inner_mask
             found = find_glissandi(notes)
         drop = ~inner_mask(len(notes), found) if found else None
+        ainfo = None
+        if audio_feats is None and audio_path is not None and int(getattr(self.cfg, "audio_dim", 0)):
+            from .audio_feats import performance_features   # librosa only when asked
+            audio_feats, ainfo = performance_features(audio_path, notes[:, ONSET], notes[:, PITCH])
         lab_kw = dict(delete_above=delete_above, tidy=tidy, glissandi=found, drop=drop, timing_check=timing_check,
-                      readable=readable, timing_beats=timing_beats, beat_decode=beat_decode)
+                      readable=readable, timing_beats=timing_beats, beat_decode=beat_decode, audio=audio_feats)
         tokens, counts = self.label(notes, pedal, grid, progress, **lab_kw)
         refined = None
         if self.refine > 0 and grid_given is None:   # the labeller's bar lines back into the decoder, then label again
@@ -1014,7 +1025,7 @@ class V2Pipeline(_FrontEnd):
         written = counts.pop("bar_ts")  # the score's bars (the grid's, up to the bar the music ends in)
         ts = Counter(written)
         dur = float(notes[:, OFFSET].max() - notes[:, ONSET].min())
-        res.stats = {**self.info, "duration_s": round(dur, 1), "notes": int(len(notes)),
+        res.stats = {**self.info, **({"audio": ainfo} if ainfo else {}), "duration_s": round(dur, 1), "notes": int(len(notes)),
                      "pedal_presses": int(len(pedal)), "beats": beat_info, "bars": len(written),
                      "grid_bars": len(grid["bars"]),
                      "level": float(grid.get("level", 1.0)),   # the note-value level choose_level picked

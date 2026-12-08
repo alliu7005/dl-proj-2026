@@ -407,6 +407,8 @@ class ScoreSegmentDataset(Dataset):
         # (scripts/oof_grids.py), used for pred_share of the windows, the labels mapped into them
         # (src/structure.py relabel_on_grid)
         self.pred_grids, self.pred_share = None, 0.0
+        self.audio_dim, self._audio = 0, None   # use_audio: per-note acoustic features (src/audio_feats.py)
+
         self._nl = None
         if self.notelabels:
             from .notelabels import LabelSpace, load_split
@@ -452,6 +454,21 @@ class ScoreSegmentDataset(Dataset):
         if exclude_sources:   # e.g. aria_real: never drawn in training
             out = np.array([m.get("source", "clean") in set(exclude_sources) for m in self.store.meta])
             self.weights = np.where(out, 0.0, self.weights)
+
+    def use_audio(self, dim: int) -> int:
+        """Append ``dim`` acoustic feature columns to every note (before the grid features): the split's
+        audio_feats.npy (scripts/audio_features.py) where a note has them, zeros elsewhere (a split without
+        recordings, context notes). A window with audio gets no synthetic noise: its added notes would have no
+        acoustic evidence, a giveaway. Returns how many of the split's notes have audio."""
+        self.audio_dim = int(dim)
+        f = self.store.dir / "audio_feats.npy"
+        if f.exists():
+            self._audio = np.load(f, mmap_mode="r")
+            if self._audio.shape[1] != self.audio_dim:
+                raise ValueError(f"{f}: {self._audio.shape[1]} columns, the model reads {self.audio_dim}")
+            return int(np.count_nonzero(self._audio[:, -1]))
+        self._audio = None
+        return 0
 
     def set_epoch(self, epoch: int):
         """Call each epoch so the injected noise differs between epochs but stays reproducible."""
@@ -583,6 +600,11 @@ class ScoreSegmentDataset(Dataset):
         if self.notelabels:  # label rows of the window's stored notes
             a0, a1 = self.store.index[i, 0], self.store.index[i, 1]
             nl = np.array(self._nl["labels"][a0:a1])
+        af = None
+        if self.audio_dim:   # acoustic rows of the window's stored notes (zeros without a recording)
+            b0_, b1_ = int(self.store.index[i, 0]), int(self.store.index[i, 1])
+            af = (np.array(self._audio[b0_:b1_], np.float32) if self._audio is not None
+                  else np.zeros((b1_ - b0_, self.audio_dim), np.float32))
         if self.with_context:
             before, after, cped = self._context(i, notes)
             nb, nw, npw = len(before), len(notes), len(pedal)
@@ -612,6 +634,8 @@ class ScoreSegmentDataset(Dataset):
             if getattr(self, "_extra_only", None) is None:
                 self._extra_only = self.noise.hallucinations_only()
             noise = self._extra_only
+        if af is not None and af[:, -1].any():   # real audio: no synthetic notes without acoustic evidence
+            noise = None
         if noise is not None:
             ref = notes
             notes, pedal = noise(notes, pedal, rng)
@@ -641,7 +665,11 @@ class ScoreSegmentDataset(Dataset):
             before = np.concatenate([before, notes[~keep]])
             before = before[np.argsort(before[:, 1], kind="stable")][-self.context_before:] \
                 if self.context_before else before[:0]
+        if af is not None and len(af) != len(keep):   # noise changed the notes (only windows without audio)
+            af = np.zeros((len(keep), self.audio_dim), np.float32)
         notes = notes[keep]
+        if af is not None:
+            af = af[keep]
         if lab is not None:
             lab = lab[keep]
         if nl is not None:
@@ -656,6 +684,8 @@ class ScoreSegmentDataset(Dataset):
                 lab = np.concatenate([lab, np.full((nb_ + na_, 2), -1, np.int8)])[order]
             if nl is not None:  # context notes: features only, nothing to learn
                 nl = np.concatenate([nl, np.full((nb_ + na_, nl.shape[1]), -1, np.int32)])[order]
+            if af is not None:  # context notes: no acoustic rows, as the inference pipeline gives them
+                af = np.concatenate([af, np.zeros((nb_ + na_, self.audio_dim), np.float32)])[order]
         else:
             roles = np.where(notes[:, 1] < 0, ROLE_CARRIED, ROLE_WINDOW).astype(np.int8)
             feats = note_features(notes, pedal)
@@ -665,6 +695,8 @@ class ScoreSegmentDataset(Dataset):
         if self.beats is not None:
             feats = np.concatenate([feats, beat_features(notes[:, 1], bt, bd)]
                                    + ([position_columns(notes[:, 1], bt, self.beat_fill)] if self.beat_positions else []), axis=1)
+        if af is not None:   # before the grid features, which stay last (src/labeller.py grid_rotation)
+            feats = np.concatenate([feats, af.astype(feats.dtype)], axis=1)
         extra = {}
         if nl is not None:
             from .notelabels import IGNORE, contradicted, grid_features, score_notes, targets, window_frame, written_spans

@@ -148,6 +148,8 @@ def main(argv=None):
             continue
         kw = dict(noise=nm, seed=12345, prompt_dropout=0.0) if cond == "synthetic" else {}
         ds = ScoreSegmentDataset(str(data / split), str(data / "vocab.json"), notelabels=True, **ctx, **kw)
+        if getattr(cfg, "audio_dim", 0):   # an audio-fusion labeller: the recordings' features (zeros without)
+            ds.use_audio(cfg.audio_dim)
         grids = None
         if args.grid != "true":
             if cond not in METER_GRIDS:

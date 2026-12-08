@@ -71,6 +71,8 @@ def study(args) -> None:
             print(f"skip {cond}: {data / split / LABEL_FILE} missing")
             continue
         ds = ScoreSegmentDataset(str(data / split), str(data / "vocab.json"), notelabels=True, **ctx)
+        if getattr(cfg, "audio_dim", 0):
+            ds.use_audio(cfg.audio_dim)
         ds.completion = COMPLETION
         perfs = defaultdict(list)
         for i, m in enumerate(ds.store.meta):

@@ -155,6 +155,9 @@ def main(argv=None):
     ap.add_argument("--completion", type=int, default=0,
                     help="> 0: each note also predicts its onset's missing chord tones, intervals -c..c semitones "
                          "(src/structure.py; system option cp<percent> adds them above that probability)")
+    ap.add_argument("--audio", action="store_true",
+                    help="audio fusion: per-note acoustic features from the recordings (src/audio_feats.py, "
+                         "scripts/audio_features.py) as extra inputs; zeros where a note has no recording")
     ap.add_argument("--pred-grids", default="",
                     help="out-of-fold meter grids of the training performances (scripts/oof_grids.py): --pred-share of "
                          "the windows are framed by them, the labels mapped into them (src/structure.py relabel_on_grid)")
@@ -259,6 +262,9 @@ def main(argv=None):
         part.grid_noise = gnoise
         part.mask_contradicted = bool(args.mask_contradicted)
         part.completion = int(args.completion)
+        if args.audio:
+            from src.audio_feats import DIM as _ADIM
+            print(f"audio: {part.use_audio(_ADIM)} notes of {part.store.dir.name} have a recording", flush=True)
     if args.pred_grids:
         import pickle
         from collections import defaultdict as _dd
@@ -290,6 +296,9 @@ def main(argv=None):
         cfg["beat_level"] = args.beat_level
     if args.relations:
         cfg["relations"] = True
+    if args.audio:
+        from src.audio_feats import DIM as _ADIM
+        cfg["audio_dim"] = _ADIM
     if args.completion:
         cfg["completion"] = args.completion
     stats = data / "feature_stats.json"
@@ -354,6 +363,9 @@ def main(argv=None):
             print(f"note: no {data / 'val_gangqinpu'}: validation on the usual sets only", flush=True)
     validator = Validator(data, vocab_path, ctx, args.eval_loss_windows, args.eval_decode_windows, coll, args.seed,
                           grid_noise=GridNoise.from_json(args.beat_noise, 1.0) if gnoise else None, extra=extra)
+    if args.audio:
+        for ds_, _, _ in validator.sets.values():
+            ds_.use_audio(cfg["audio_dim"])
 
     def write_status():
         tmp = run / "status.json.tmp"

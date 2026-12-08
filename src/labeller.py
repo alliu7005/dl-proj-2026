@@ -62,6 +62,7 @@ class LabellerConfig:
                                # added back to the notes (src/attention_blocks.py BeatHierarchy)
     relations: bool = False    # same-onset attention: which notes are written at the same onset (src/structure.py)
     completion: int = 0        # > 0: each note's missing chord tones, intervals -c..c semitones (src/structure.py)
+    audio_dim: int = 0         # > 0: that many acoustic feature columns per note (src/audio_feats.py), in n_features
     n_pos: int = N_POS
     n_staff: int = N_STAFF
     n_flags: int = N_FLAGS

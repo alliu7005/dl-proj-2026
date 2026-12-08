@@ -51,6 +51,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.track_beats import checkpoint_for, load_folds  # noqa: E402
 from src.beats import beats_path, load_beats  # noqa: E402
+from src.audio_feats import asap_audio, gangqinpu_audio, recording  # noqa: E402
 from src.pipeline import DELETE_ABOVE, MODES, ScorePipeline, V2Pipeline  # noqa: E402
 
 
@@ -200,6 +201,9 @@ def main(argv=None):
     ap.add_argument("--synth-beats", default="outputs/system_eval/beats_synth.npz",
                     help="Beat This! on the clean MIDI rendered to audio (scripts/synth_beats.py)")
     ap.add_argument("--folds", default="data/raw/beat_this/asap_8-folds.split")
+    ap.add_argument("--asap", default="data/raw/asap", help="an audio-fusion labeller: ASAP's metadata.csv here")
+    ap.add_argument("--maestro", default="data/raw/maestro", help="an audio-fusion labeller: the MAESTRO recordings")
+    ap.add_argument("--gangqinpu-audio", default="data/raw/gangqinpu/audio")
     ap.add_argument("--only-missing", action="store_true",
                     help="only the inputs this system has no score for yet (e.g. after an export fix)")
     args = ap.parse_args(argv)
@@ -227,6 +231,11 @@ def main(argv=None):
     else:
         pipe = ScorePipeline(runs / args.run / args.ckpt, vocab=args.vocab, device=args.device)
         wants_beats, midi_beats = bool(pipe.info["beats"]), args.midi_beats
+    audio_maps = None
+    if args.v2 and int(getattr(pipe.cfg, "audio_dim", 0)):
+        audio_maps = (asap_audio(Path(args.asap), Path(args.maestro)), gangqinpu_audio(Path(args.gangqinpu_audio)))
+        print(f"audio-fusion labeller: {len(audio_maps[0])} ASAP and {len(audio_maps[1])} Gangqinpu recordings",
+              flush=True)
     tracked, synth, folds = {}, {}, {}
     bp = beats_path(Path(args.tracked), f"tracked_{args.beats_tag}" if args.beats_tag else "tracked")
     if wants_beats and bp.exists():
@@ -333,6 +342,8 @@ def main(argv=None):
                         raise RuntimeError(gkw["skip"])
                     if "beats" in gkw:
                         beats = gkw.pop("beats")
+                    if audio_maps:   # an audio-fusion labeller: the performance's recording (none: zeros)
+                        kw["audio_path"] = recording(e["performance"], *audio_maps)
                     res = pipe.run(e["midi"], tmp, beats=beats, **kw, **gkw)
                 else:
                     res = pipe.run(e["midi"], tmp, mode=args.mode, beats=beats, **kw)

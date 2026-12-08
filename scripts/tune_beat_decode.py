@@ -156,6 +156,8 @@ def main(argv=None):
             continue
         ds = ScoreSegmentDataset(str(data / split), str(data / "vocab.json"), notelabels=True, **ctx)
         ds.grid_noise = gnoise
+        if getattr(cfg, "audio_dim", 0):
+            ds.use_audio(cfg.audio_dim)
         if ds.label_space.subs != mspace.subs:
             raise SystemExit(f"{data / 'vocab.json'} and {mvocab} split the quarter differently: the labels would not match")
         dur_map = np.array([mspace.dur_class(d) for d in ds.label_space.durs])
