@@ -2,7 +2,7 @@
 
 One line per idea: what it was, what it did on whole pieces, and whether it stayed. The numbers and
 the reasoning are in [experiments.md](experiments.md) (by round) and the `outputs/*/report.md` files
-on PACE. Updated 2026-12-07.
+on PACE. Updated 2026-12-08.
 
 **How to read it.** MUSTER mean error, %, lower is better. Four test conditions:
 - ASAP recordings: 24 performances, 11 pieces.
@@ -24,6 +24,8 @@ only above p 0.95. Picked on validation (`outputs/final_labeller/val.md`), so it
 | **`nl_gq_tpgs` + `meter_v4_gq_pmhs`** (`_d95_tidy_pm_rpm_hos`) | **10.00** | **10.30** | 3.74 | 3.64 |
 | the same labeller recipe, seed 1 | 10.01 | 10.28 | 3.77 | 3.60 |
 | `nl_gq` + `meter_v4_gq_pmhs` (before the successor labeller) | 10.46 | 10.72 | 3.80 | 3.71 |
+| + short-bar fix and beat decoding (`_d95_tidy_jf_bd_pm_rpm_hos`) | 9.78 | 10.11 | 3.66 | 3.56 |
+| the same on NoteBeats' beats (`..._rpm_nbbase`; see below) | 9.85 | 9.98 | 3.49 | 3.41 |
 | seq2seq `sf_c128_gq30`, PM2S's beats (`_spm_hos`) | 9.99 | 10.68 | 4.02 | 4.04 |
 | seq2seq `sf_c128_gq30` (`_sb`) | 10.18 | 11.45 | 3.87 | 3.98 |
 | Beyer & Dai | 11.11 | 11.08 | 8.07 | 7.65 |
@@ -33,19 +35,34 @@ only above p 0.95. Picked on validation (`outputs/final_labeller/val.md`), so it
 
 These are the only leads with evidence behind them. Check here before starting anything else.
 
-- **Short-bar fix (`_jf`) and beat decoding (`_bd`) on `nl_gq_tpgs`.** On `nl_gq` + `meter_v4_gq_pmhs`
-  they gained -0.18 / -0.20 beyond chance (round 16b). `pace/final_labeller.sh` scored without them.
-  `_bd` needs `v2_jobs.sh beatdecode nl_gq_tpgs` first (tuned on validation). No training needed.
-- **d80 for MIDI input.** -0.13 beyond chance on ASAP clean MIDI for `nl_gq` + PM2S (round 15).
-- **A meter model trained for NoteBeats' beats.** NoteBeats (`nb_base`) tracks better than `pm2s_hos`
-  (Gangqinpu beat F 0.920 vs 0.864; wrong tempo 10% vs 25% on ASAP MIDI) but tied on whole pieces
-  with a meter model trained for PM2S (`outputs/note_beats/report.md`). The meter model is the
-  untested half.
-- **More meter seeds, picked on validation.** Seeds differ by up to 1.5 points. But a 4-seed ensemble
-  on PM2S's beats was *worse* (+0.24 / +0.35), so pick one; don't average.
+- **NoteBeats' beats for the best meter model (`_rpm_nbbase`).** Against PM2S's (`_hos`), both with `_jf_bd`:
+  validation -0.63 / -0.58 recordings, -0.34 / -0.41 MIDI (two labeller seeds, three of four beyond chance);
+  Gangqinpu -0.17 / -0.15 recordings, -0.14 / -0.12 MIDI; ASAP test level (+0.08, -0.13). Picked on
+  validation it is the next default; not yet combined with d80.
+- **A grid selector.** The best of 7 grids per performance, chosen with the truth (`scripts/grid_oracle.py`):
+  -0.92 / -0.71 validation, -0.64 / -0.84 ASAP test, -0.31 / -0.30 Gangqinpu. The ceiling for picking
+  a meter model or beat tracker per piece; no selector built.
+- **Pending on PACE (2026-12-08):** roadmap2 (`_jd` joint decoding, same-onset attention `_rel`, chord-tone
+  completion `_cp`, predicted grids in training `_oof`) -> `outputs/roadmap2/*.md`; roadmap3 (audio fusion,
+  `nl_gq_tpgs_au`) -> `outputs/roadmap3/*.md`; OMR-NED of all 24 recordings -> `outputs/system_eval/omr_ned/`.
 - **The Scoreformer attention arms** (a0-a6, `outputs/attention/report.md`): one seed each, validation
   only, all within chance of a0. a5 (beat rotation, holes filled) was best (-0.35, [-0.79, +0.07]).
   `bash pace/attention.sh seeds` gives a0, a5, a6 seeds 1 and 2 before any decision.
+
+## Roadmap round (2026-12-08): on `nl_gq_tpgs` + `meter_v4_gq_pmhs`
+
+Validation decides; test in brackets. `outputs/attention2/`, `outputs/roadmap1/`, `outputs/roadmap2/grid_oracle_*.md`.
+
+| tried | result | kept |
+|---|---|---|
+| Short-bar fix (`_jf`) | -0.01 to -0.04 (beyond chance on MIDI) | yes |
+| **Short-bar fix + beat decoding (`_jf_bd`)** | **-0.04 / -0.12 val, -0.22 / -0.19 test**; seed 1 the same | **yes** |
+| d80 instead of d95, with `_jf_bd` | -0.11 MIDI (val and test, beyond chance); -0.01 to -0.03 recordings | yes |
+| Meter `meter_pmhs` seeds 1-3 (no Gangqinpu) | +0.2 to +1.1 worse than `meter_v4_gq_pmhs` | no |
+| Meter attention: interleaved (`_it`), next-beat (`_nx`) | +0.23 to +0.31 / level | no |
+| Labeller block attention (`nl_gq_tpgs_bl`) | +0.04 to +0.12, seed 1 level | no |
+| Meter trained for NoteBeats' beats (`meter_nbhs`, `_s1`) | val recordings -0.53 / -0.70, but test +0.74 / +0.04, MIDI mixed | no; the beats alone do as well (above) |
+| Oracle study, window metrics (`outputs/oracle_study/report.md`) | on the system's grid onset F1 is 0.26-0.32 against 0.80-0.82 on the true grid: the grid is the bottleneck. On the true grid perfect onsets give +0.06-0.09, perfect lengths duration acc. +0.11, missing chord tones note F1 +0.016 | guides the work |
 
 ## Beats
 
