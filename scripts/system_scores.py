@@ -365,7 +365,7 @@ def main(argv=None):
                      "errors": errors, "beats": stats.get("beats"), "seconds": round(time.perf_counter() - t, 1),
                      "emptied_bars": len((stats.get("export") or {}).get("emptied_bars", [])),
                      **{k_: stats.get(k_) for k_ in ("windows", "guard_fallbacks", "meter_fixes", "time_signature",
-                                                     "notes_kept", "notes_deleted", "bars")}})
+                                                     "notes_kept", "notes_deleted", "bars", "audio")}})
         print(f"{k + 1}/{len(entries)} {e['condition']} {e['performance']}: {'ok' if ok else errors[:1]} "
               f"({done[-1]['seconds']} s)", flush=True)
     out.mkdir(parents=True, exist_ok=True)
